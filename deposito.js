@@ -10,6 +10,12 @@
   const casuale = n => btoa(String.fromCharCode(...crypto.getRandomValues(new Uint8Array(n)))).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
   const impronta = async t => [...new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(t)))].map(x => x.toString(16).padStart(2, '0')).join('');
   const pausa = ms => new Promise(r => setTimeout(r, ms));
+  const mela = /iPhone|iPad|iPod/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+
+  // Un link d'invito fa entrare senza codice, solo negli schemi. Su iPhone e iPad l'icona sulla schermata Home ha una
+  // memoria sua: deve ripartire da questo stesso link, invito compreso, quindi lì si toglie il manifest e il link resta com'è.
+  let invito = (location.hash.match(/^#invito=([A-Za-z0-9_-]{20,40})$/) || [])[1] || null, puoInvitare = false;
+  if (invito && mela && !navigator.standalone) document.querySelector('link[rel="manifest"]')?.remove();
 
   // La chiave è la stessa dell'app dei video: un dispositivo già dentro lì è dentro anche qui. Non esce mai dal dispositivo.
   let chiave = leggi('wilgo.chiave');
@@ -86,23 +92,27 @@
       const visti = new Set(r.docs.map(x => x.p));
       for (const k of [...docs.keys()]) if (!visti.has(k) && !inVolo.has(k) && !((mioGiro.get(k) || 0) > r.giro)) leva(k);
     }
+    let saltato = Infinity;
     for (const x of r.docs) {
-      if (inVolo.has(x.p)) continue;                        // qui c'è una modifica più nuova, in viaggio
+      if (inVolo.has(x.p)) { saltato = Math.min(saltato, x.g); continue; }   // qui c'è una modifica in viaggio: si rilegge dopo
       const o = docs.get(x.p);
       if (x.t) { if (o) leva(x.p); continue; }
       if (x.g < (mioGiro.get(x.p) || 0)) continue;          // risposta più vecchia della mia ultima scrittura
       if (!o || o.g !== x.g || (!dopo && o.sporco)) metti(x.p, x.d, x.g);
     }
-    giro = r.giro;
+    giro = Math.min(r.giro, saltato - 1);
+    if (dopo && r.docs.length) ultimoTocco = Date.now();     // qualcuno ci sta lavorando: si resta svegli
     const primo = !fresco; fresco = true;
     porta(false);
+    if (location.hash && (!mela || navigator.standalone)) history.replaceState(null, '', location.pathname);
+    if (primo) chiama('schemi_invita', { p_chiave: chiave }).then(si => { puoInvitare = !!si; }, () => {});
     emetti(primo);
   }
   async function batti() {
     clearTimeout(tBatti);
     if (document.hidden || fuori) return;
     await leggiGiro();
-    if (!fuori) tBatti = setTimeout(batti, Date.now() - ultimoTocco < 180000 ? 5000 : 20000);
+    if (!fuori) tBatti = setTimeout(batti, Date.now() - ultimoTocco < 300000 ? 2500 : 10000);
   }
 
   /* ---- scrivere: subito qui, poi al database (se la rete cade riprova per una ventina di secondi) ---- */
@@ -115,7 +125,7 @@
           const g = Number(await chiama('schemi_scrivi', { p_chiave: chiave, p_ops: [op] })) || 0;
           mioGiro.set(p, Math.max(mioGiro.get(p) || 0, g));
           const o = docs.get(p);
-          if (o && inVolo.get(p) === 1) { o.g = g; o.sporco = false; }
+          if (o && inVolo.get(p) === 1) { o.g = -1; o.sporco = false; }   // -1: al prossimo giro si riprende com'è nel database, con dentro anche i ritocchi degli altri
           return;
         } catch (e) {
           if (e.code === 'unavailable' && giri < 4) { await pausa([1000, 2500, 5000, 10000][giri]); continue; }
@@ -158,14 +168,17 @@
     clearTimeout(tChiedi);
     if (!fuori) return;
     try {
-      const r = await chiama('wilgo_dash_chiedi', { p_impronta: await impronta(chiave) });
-      if (r.stato === 'dentro') {
-        await leggiGiro();
-        if (!fuori) return batti();
-        $('codice').textContent = ''; $('porta-testo').textContent = 'Questo dispositivo per ora può aprire solo i video. Chiedi a chi ti ha invitato di farlo entrare del tutto.';
-        tChiedi = setTimeout(chiedi, 10000);
-        return;
+      if (invito) {
+        const t = invito; invito = null;
+        let ok;
+        try { ok = await chiama('schemi_accetta', { p_invito: t, p_impronta: await impronta(chiave) }); }
+        catch (e) { invito = t; throw e; }
+        if (!ok) $('porta-testo').textContent = 'Questo invito è scaduto: fattene mandare un altro, oppure manda questo codice a chi ti ha invitato.';
       }
+      await leggiGiro();                                     // appena qualcuno lo fa entrare, si apre da solo
+      if (!fuori) return batti();
+      const r = await chiama('wilgo_dash_chiedi', { p_impronta: await impronta(chiave) });
+      if (r.stato === 'dentro') { tChiedi = setTimeout(chiedi, 3000); return; }
       $('codice').textContent = r.codice.slice(0, 3) + ' ' + r.codice.slice(3); $('porta-errore').textContent = '';
       tChiedi = setTimeout(chiedi, 3000);
     } catch { $('porta-errore').textContent = 'Non riesco a collegarmi. Riprovo tra poco.'; tChiedi = setTimeout(chiedi, 10000); }
@@ -177,7 +190,6 @@
 
   /* ---- come si installa: solo a chi la sta guardando dal browser ---- */
   const app = navigator.standalone || matchMedia('(display-mode: standalone)').matches, avvisoApp = $('installa');
-  const mela = /iPhone|iPad|iPod/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
   let proposta = null;
   function istruzioni(t) {
     if (app || leggi('schemi.senza-istruzioni')) return;
@@ -192,5 +204,12 @@
   if (mela) istruzioni('Per averla come app: tocca Condividi, poi «Aggiungi alla schermata Home».');
   if ('serviceWorker' in navigator && location.pathname.startsWith('/schemi/')) navigator.serviceWorker.register('sw.js').catch(() => {});
 
-  window.Deposito = { collection, doc, avvia() { copia = leggiCopia(); if (copia) emetti(true); batti(); } };
+  // Crea un link nuovo: il segreto nasce qui e al database arriva solo la sua impronta.
+  async function invita() {
+    const segreto = casuale(20);
+    await chiama('schemi_invita', { p_chiave: chiave, p_impronta: await impronta(segreto) });
+    return `${location.origin}${location.pathname}#invito=${segreto}`;
+  }
+
+  window.Deposito = { collection, doc, invita, puoInvitare: () => puoInvitare, avvia() { copia = leggiCopia(); if (copia) emetti(true); batti(); } };
 })();

@@ -764,9 +764,9 @@ function legaScelta(n, cosa, altro) {
 function titolo() { const s = S.schemi.get(S.sid); $('#nome-schema').textContent = s ? (s.nome.trim() || 'Schema senza nome') : 'Schemi agentici'; }
 function apriSchemi() { $('#schemi').hidden = false; $('#velo').hidden = false; $('#b-schemi').setAttribute('aria-expanded', 'true'); disegnaSchemi(); }
 function chiudiSchemi() { $('#schemi').hidden = true; $('#velo').hidden = true; $('#b-schemi').setAttribute('aria-expanded', 'false'); if (S.sid) manda('schemi/' + S.sid); }
-function disegnaSchemi(mostraTesto) {
+function disegnaSchemi(mostraTesto, link) {
   const p = $('#schemi'), lista = schemiOrdinati(), cor = S.schemi.get(S.sid);
-  const pezzi = [el('h2', { text: 'I tuoi schemi' })];
+  const pezzi = [el('h2', { text: 'Schemi' }), el('p', { class: 'sez-d', text: 'Sono gli stessi per tutti: quello che cambia uno lo vedono anche gli altri.' })];
   if (!lista.length) pezzi.push(el('p', { class: 'niente', text: S.confermato ? 'Ancora nessuno.' : 'Li sto caricando…' }));
   for (const s of lista) pezzi.push(el('button', { class: 'voce' + (s.id === S.sid ? ' attiva' : ''), type: 'button', text: s.nome.trim() || 'Schema senza nome', onclick: () => { chiudiSchemi(); if (s.id !== S.sid) apri(s.id); } }));
   pezzi.push(el('button', { class: 'b tratto', type: 'button', text: '+ Nuovo schema', disabled: !(S.confermato || S.locale), onclick: nuovoSchema }));
@@ -780,7 +780,25 @@ function disegnaSchemi(mostraTesto) {
       mostraTesto ? Object.assign(el('textarea', { readonly: true, 'aria-label': 'Lo schema scritto a parole' }), { value: mostraTesto }) : null,
       el('div', { class: 'fila' }, bConferma('Elimina questo schema', 'Tocca ancora per eliminarlo', eliminaSchema))));
   }
+  if (db && db.puoInvitare()) pezzi.push(el('div', { class: 'corrente' }, el('h2', { text: 'Fai entrare qualcuno' }),
+    el('p', { class: 'sez-d', text: link ? 'Copia questo link e mandalo:' : 'Manda un link: chi lo apre vede e modifica questi stessi schemi, e nient\'altro. Vale 7 giorni.' }),
+    link ? Object.assign(el('textarea', { readonly: true, id: 'c-link', 'aria-label': 'Link d\'invito' }), { value: link })
+      : el('div', { class: 'fila' }, el('button', { class: 'b', type: 'button', text: 'Manda il link', onclick: mandaInvito }))));
   p.replaceChildren(...pezzi.filter(Boolean));
+}
+async function mandaInvito(e) {
+  const b = e.currentTarget; b.disabled = true;
+  let url;
+  try { url = await db.invita(); } catch (x) { b.disabled = false; return avviso('Non riesco a creare il link. Riprova tra poco.'); }
+  const testo = 'La mappa degli agenti. Apri il link e mettila sul telefono come app. Vale 7 giorni.';
+  try { await navigator.share({ title: 'Schemi agentici', text: testo, url }); }
+  catch (x) {
+    if (x.name !== 'AbortError') {
+      try { await navigator.clipboard.writeText(testo + ' ' + url); avviso('Link copiato: incollalo nella chat.'); }
+      catch (y) { return disegnaSchemi(null, url); }
+    }
+  }
+  b.disabled = false;
 }
 function nuovoSchema() {
   const id = nuovoId(), s = { nome: 'Schema nuovo', creato: Date.now() };
