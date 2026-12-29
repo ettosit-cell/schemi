@@ -1,9 +1,8 @@
 :root {
-  /* Disposizione: barra in alto, tela puntinata a tutto schermo con blocchi e linee,
+  /* Disposizione: barra in alto, tela bianca a tutto schermo con blocchi e linee,
      scheda del blocco scelto in basso (telefono) o a destra (tablet).
      Colori di Wilgo: fondo bianco, inchiostro quasi nero, blu dei bottoni, giallo del castoro. Sempre chiara, come l'app. */
   --tela: #ffffff;
-  --punti: #d7dde8;
   --carta: #ffffff;
   --inchiostro: #18181b;
   --tenue: #63636b;
@@ -61,8 +60,7 @@ button:disabled { opacity: .45; cursor: default; }
 /* ---------- tela ---------- */
 #tela {
   flex: 1; min-height: 0; position: relative; overflow: hidden;
-  background-image: radial-gradient(circle, var(--punti) 1.1px, transparent 1.6px);
-  background-size: 24px 24px;
+  background: var(--tela);
 }
 #piano { position: absolute; inset: 0; touch-action: none; user-select: none; -webkit-user-select: none; -webkit-touch-callout: none; cursor: grab; }
 #linee { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; }
@@ -83,7 +81,7 @@ button:disabled { opacity: .45; cursor: default; }
 .n-pallini { display: flex; gap: 4px; justify-content: center; margin-top: 7px; }
 .n-pallini i { width: 6px; height: 6px; border-radius: 50%; border: 1.2px solid var(--agente-bordo); }
 .n-pallini i.si { background: var(--accento); border-color: var(--accento); }
-.nodo.strumento { width: 108px; padding: 4px 4px 3px; border-radius: 12px; text-align: center; background: var(--tela); }
+.nodo.strumento { width: 108px; padding: 4px 4px 3px; border-radius: 12px; text-align: center; }
 .nodo.strumento .n-nome { font: 600 12.5px/1.22 var(--ui); letter-spacing: 0; text-transform: none; }
 .tessera {
   display: grid; place-items: center; width: 54px; height: 54px; margin: 0 auto 5px; border-radius: 15px;
@@ -273,3 +271,11 @@ input.c-nome {
 .porta .codice { min-height: 44px; color: var(--inchiostro); font-size: 34px; font-weight: 700; font-variant-numeric: tabular-nums; }
 #porta-errore { color: #c2410c; }
 
+
+/* ---------- ordine automatico: i blocchi scivolano al loro posto, poi ricompaiono le linee ---------- */
+#piano.attesa { opacity: 0; }
+#mondo.ordina .nodo { transition: left .3s ease, top .3s ease; }
+#g-linee.appare { animation: appare .42s ease both; }
+@keyframes appare { 0%, 55% { opacity: 0; } 100% { opacity: 1; } }
+@media (prefers-reduced-motion: reduce) { #mondo.ordina .nodo { transition: none; } #g-linee.appare { animation: none; } }
+@media (max-width: 520px) { .attrezzi:has(#b-ordina:not([hidden])) button { padding: 0 10px; } .attrezzi:has(#b-ordina:not([hidden])) #t-centra { display: none; } }

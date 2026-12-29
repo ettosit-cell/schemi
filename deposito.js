@@ -116,16 +116,18 @@
   }
 
   /* ---- scrivere: subito qui, poi al database (se la rete cade riprova per una ventina di secondi) ---- */
-  async function scrittura(p, op, qui) {
-    inVolo.set(p, (inVolo.get(p) || 0) + 1);
+  async function scrittura(ps, ops, qui) {
+    for (const p of ps) inVolo.set(p, (inVolo.get(p) || 0) + 1);
     qui(); pianifica();
     try {
       for (let giri = 0; ; giri++) {
         try {
-          const g = Number(await chiama('schemi_scrivi', { p_chiave: chiave, p_ops: [op] })) || 0;
-          mioGiro.set(p, Math.max(mioGiro.get(p) || 0, g));
+          const g = Number(await chiama('schemi_scrivi', { p_chiave: chiave, p_ops: ops })) || 0;
+          for (const p of ps) {
+          mioGiro.set(p, Math.max(mioGiro.get(p) || 0, g - ps.length + 1 + ps.indexOf(p)));
           const o = docs.get(p);
           if (o && inVolo.get(p) === 1) { o.g = -1; o.sporco = false; }   // -1: al prossimo giro si riprende com'è nel database, con dentro anche i ritocchi degli altri
+          }
           return;
         } catch (e) {
           if (e.code === 'unavailable' && giri < 4) { await pausa([1000, 2500, 5000, 10000][giri]); continue; }
@@ -135,14 +137,19 @@
         }
       }
     } finally {
-      const n = inVolo.get(p) - 1;
-      if (n > 0) inVolo.set(p, n); else inVolo.delete(p);
+      for (const p of ps) { const n = inVolo.get(p) - 1; if (n > 0) inVolo.set(p, n); else inVolo.delete(p); }
     }
   }
+  const insieme = async lista => {                           // [[percorso, ritocchi], …] in una scrittura sola
+    for (let i = 0; i < lista.length; i += 200) {
+      const l = lista.slice(i, i + 200);
+      await scrittura(l.map(x => x[0]), l.map(([p, d]) => ({ op: 'update', path: p, data: d })), () => { for (const [p, d] of l) { const o = docs.get(p); if (o) metti(p, { ...o.dati, ...d }, o.g, true); } });
+    }
+  };
   const doc = p => ({
-    set: dati => scrittura(p, { op: 'set', path: p, data: dati }, () => metti(p, { ...dati }, docs.get(p)?.g, true)),
-    update: patch => scrittura(p, { op: 'update', path: p, data: patch }, () => { const o = docs.get(p); if (o) metti(p, { ...o.dati, ...patch }, o.g, true); }),
-    delete: () => scrittura(p, { op: 'delete', path: p }, () => { leva(p); for (const k of [...docs.keys()]) if (k.startsWith(p + '/')) leva(k); }),
+    set: dati => scrittura([p], [{ op: 'set', path: p, data: dati }], () => metti(p, { ...dati }, docs.get(p)?.g, true)),
+    update: patch => insieme([[p, patch]]),
+    delete: () => scrittura([p], [{ op: 'delete', path: p }], () => { leva(p); for (const k of [...docs.keys()]) if (k.startsWith(p + '/')) leva(k); }),
   });
   const collection = r => ({
     onSnapshot(next) {
@@ -211,5 +218,5 @@
     return `${location.origin}${location.pathname}#invito=${segreto}`;
   }
 
-  window.Deposito = { collection, doc, invita, puoInvitare: () => puoInvitare, avvia() { copia = leggiCopia(); if (copia) emetti(true); batti(); } };
+  window.Deposito = { collection, doc, insieme, invita, puoInvitare: () => puoInvitare, avvia() { copia = leggiCopia(); if (copia) emetti(true); batti(); } };
 })();
