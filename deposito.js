@@ -1,0 +1,196 @@
+// Il deposito degli schemi: la chiave di questo dispositivo, le chiamate al database e una copia sul dispositivo.
+// Ad app.js si presenta così: collection(percorso).onSnapshot(fn) e doc(percorso).set / update / delete.
+// Ogni scrittura si vede subito qui e parte verso il database; ogni pochi secondi si chiede «che cosa è cambiato?»,
+// così quello che scrive un altro dispositivo (o Claude dal computer) compare da solo.
+(() => {
+  'use strict';
+  const CFG = window.CONFIG, $ = id => document.getElementById(id);
+  const leggi = k => { try { return localStorage.getItem(k); } catch { return null; } };
+  const scrivi = (k, v) => { try { v == null ? localStorage.removeItem(k) : localStorage.setItem(k, v); } catch { /* si va avanti senza */ } };
+  const casuale = n => btoa(String.fromCharCode(...crypto.getRandomValues(new Uint8Array(n)))).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+  const impronta = async t => [...new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(t)))].map(x => x.toString(16).padStart(2, '0')).join('');
+  const pausa = ms => new Promise(r => setTimeout(r, ms));
+
+  // La chiave è la stessa dell'app dei video: un dispositivo già dentro lì è dentro anche qui. Non esce mai dal dispositivo.
+  let chiave = leggi('wilgo.chiave');
+  if (!/^[A-Za-z0-9_-]{40,60}$/.test(chiave || '')) { chiave = casuale(32); scrivi('wilgo.chiave', chiave); }
+
+  async function chiama(nome, corpo) {
+    const testo = JSON.stringify(corpo);
+    let r;
+    try {
+      r = await fetch(`${CFG.url}/rest/v1/rpc/${nome}`, { method: 'POST', cache: 'no-store', keepalive: testo.length < 60000,
+        headers: { apikey: CFG.chiavePubblica, 'Content-Type': 'application/json' }, body: testo });
+    } catch { throw Object.assign(new Error('senza rete'), { code: 'unavailable' }); }
+    if (!r.ok) {
+      const s = r.status;
+      throw Object.assign(new Error('risposta ' + s), { status: s, code: s === 401 || s === 403 ? 'revoked' : s === 429 ? 'quota_exceeded' : s >= 500 ? 'unavailable' : 'invalid_argument' });
+    }
+    return r.json();
+  }
+
+  /* ---- i documenti, come li ha visti questo dispositivo ---- */
+  const docs = new Map();      // percorso → { racc, dati, g: giro del database, sporco: cambiato qui e non ancora confermato, snap }
+  const ascolti = new Map();   // raccolta → chi la sta guardando
+  const inVolo = new Map();    // percorso → scritture partite e non ancora tornate
+  const mioGiro = new Map();   // percorso → giro della mia ultima scrittura confermata
+  const sporche = new Set();   // raccolte da ridare a chi guarda
+  let giro = 0, fresco = false, copia = false, daCapo = false, guasti = 0, fuori = false;
+  let tEmetti = 0, tCopia = 0, tBatti = 0, tChiedi = 0, leggendo = null, ultimoTocco = Date.now();
+
+  function metti(p, dati, g, sporco) {
+    const i = p.lastIndexOf('/'), o = { racc: p.slice(0, i), dati, g: g || 0, sporco: !!sporco };
+    o.snap = { id: p.slice(i + 1), data: () => ({ ...o.dati }) };
+    docs.set(p, o); sporche.add(o.racc);
+  }
+  function leva(p) { const o = docs.get(p); if (o) { docs.delete(p); sporche.add(o.racc); } }
+  function istantanea(r) {
+    const l = [];
+    for (const o of docs.values()) if (o.racc === r) l.push(o.snap);
+    return { docs: l, metadata: { fromCache: !fresco } };
+  }
+  function emetti(tutte) {
+    clearTimeout(tEmetti); tEmetti = 0;
+    const quali = tutte ? [...ascolti.keys()] : [...sporche].filter(r => ascolti.has(r));
+    sporche.clear();
+    for (const r of quali) {
+      const s = istantanea(r);
+      for (const a of [...ascolti.get(r) || []]) { try { a.next(s); } catch (e) { console.error(e); } }
+    }
+    if (fresco) { clearTimeout(tCopia); tCopia = setTimeout(salvaCopia, 800); }
+  }
+  const pianifica = () => { if (!tEmetti) tEmetti = setTimeout(() => emetti(false), 0); };
+  function salvaCopia() { scrivi('schemi.copia', JSON.stringify([...docs].filter(([, o]) => !o.sporco).map(([p, o]) => [p, o.dati, o.g]))); }
+  function leggiCopia() {
+    try {
+      const l = JSON.parse(leggi('schemi.copia') || 'null');
+      if (!Array.isArray(l) || !l.length) return false;
+      for (const [p, d, g] of l) if (typeof p === 'string' && d && typeof d === 'object') metti(p, d, g);
+      return true;
+    } catch { return false; }
+  }
+
+  /* ---- leggere: tutto la prima volta, poi solo quello che è cambiato ---- */
+  function leggiGiro() {
+    if (!leggendo) leggendo = unGiro().finally(() => { leggendo = null; });
+    return leggendo;
+  }
+  async function unGiro() {
+    const dopo = daCapo || !fresco ? 0 : giro, serie = guasti;
+    let r;
+    try { r = await chiama('schemi_leggi', { p_chiave: chiave, p_dopo: dopo }); }
+    catch (e) { if (e.status === 403 || e.status === 401) porta(true); return; }
+    if (dopo && r.giro < dopo) { daCapo = true; return; }
+    if (!dopo) {                 // lettura completa: quello che nel database non c'è più si toglie anche qui
+      if (serie === guasti) daCapo = false;
+      const visti = new Set(r.docs.map(x => x.p));
+      for (const k of [...docs.keys()]) if (!visti.has(k) && !inVolo.has(k) && !((mioGiro.get(k) || 0) > r.giro)) leva(k);
+    }
+    for (const x of r.docs) {
+      if (inVolo.has(x.p)) continue;                        // qui c'è una modifica più nuova, in viaggio
+      const o = docs.get(x.p);
+      if (x.t) { if (o) leva(x.p); continue; }
+      if (x.g < (mioGiro.get(x.p) || 0)) continue;          // risposta più vecchia della mia ultima scrittura
+      if (!o || o.g !== x.g || (!dopo && o.sporco)) metti(x.p, x.d, x.g);
+    }
+    giro = r.giro;
+    const primo = !fresco; fresco = true;
+    porta(false);
+    emetti(primo);
+  }
+  async function batti() {
+    clearTimeout(tBatti);
+    if (document.hidden || fuori) return;
+    await leggiGiro();
+    if (!fuori) tBatti = setTimeout(batti, Date.now() - ultimoTocco < 180000 ? 5000 : 20000);
+  }
+
+  /* ---- scrivere: subito qui, poi al database (se la rete cade riprova per una ventina di secondi) ---- */
+  async function scrittura(p, op, qui) {
+    inVolo.set(p, (inVolo.get(p) || 0) + 1);
+    qui(); pianifica();
+    try {
+      for (let giri = 0; ; giri++) {
+        try {
+          const g = Number(await chiama('schemi_scrivi', { p_chiave: chiave, p_ops: [op] })) || 0;
+          mioGiro.set(p, Math.max(mioGiro.get(p) || 0, g));
+          const o = docs.get(p);
+          if (o && inVolo.get(p) === 1) { o.g = g; o.sporco = false; }
+          return;
+        } catch (e) {
+          if (e.code === 'unavailable' && giri < 4) { await pausa([1000, 2500, 5000, 10000][giri]); continue; }
+          guasti++; daCapo = true;                           // quello che si vede qui non è più quello salvato: si rilegge tutto
+          if (e.status === 403 || e.status === 401) porta(true); else setTimeout(batti, 1500);
+          throw Object.assign(e, { code: e.code === 'unavailable' ? 'offline' : e.code });
+        }
+      }
+    } finally {
+      const n = inVolo.get(p) - 1;
+      if (n > 0) inVolo.set(p, n); else inVolo.delete(p);
+    }
+  }
+  const doc = p => ({
+    set: dati => scrittura(p, { op: 'set', path: p, data: dati }, () => metti(p, { ...dati }, docs.get(p)?.g, true)),
+    update: patch => scrittura(p, { op: 'update', path: p, data: patch }, () => { const o = docs.get(p); if (o) metti(p, { ...o.dati, ...patch }, o.g, true); }),
+    delete: () => scrittura(p, { op: 'delete', path: p }, () => { leva(p); for (const k of [...docs.keys()]) if (k.startsWith(p + '/')) leva(k); }),
+  });
+  const collection = r => ({
+    onSnapshot(next) {
+      const a = { next };
+      if (!ascolti.has(r)) ascolti.set(r, new Set());
+      ascolti.get(r).add(a);
+      if (fresco || copia) setTimeout(() => { if (ascolti.get(r)?.has(a)) next(istantanea(r)); }, 0);
+      return () => { ascolti.get(r)?.delete(a); };
+    },
+  });
+
+  /* ---- la porta: un dispositivo nuovo mostra un codice, e chi è già dentro lo fa entrare ---- */
+  function porta(chiusa) {
+    if (chiusa === fuori) return;
+    fuori = chiusa; $('porta').hidden = !chiusa;
+    if (!chiusa) { clearTimeout(tChiedi); return; }
+    clearTimeout(tBatti);
+    for (const k of [...docs.keys()]) leva(k);                // un dispositivo che non è più dentro non tiene niente
+    scrivi('schemi.copia', null); copia = false; fresco = false; giro = 0;
+    emetti(true); chiedi();
+  }
+  async function chiedi() {
+    clearTimeout(tChiedi);
+    if (!fuori) return;
+    try {
+      const r = await chiama('wilgo_dash_chiedi', { p_impronta: await impronta(chiave) });
+      if (r.stato === 'dentro') {
+        await leggiGiro();
+        if (!fuori) return batti();
+        $('codice').textContent = ''; $('porta-testo').textContent = 'Questo dispositivo per ora può aprire solo i video. Chiedi a chi ti ha invitato di farlo entrare del tutto.';
+        tChiedi = setTimeout(chiedi, 10000);
+        return;
+      }
+      $('codice').textContent = r.codice.slice(0, 3) + ' ' + r.codice.slice(3); $('porta-errore').textContent = '';
+      tChiedi = setTimeout(chiedi, 3000);
+    } catch { $('porta-errore').textContent = 'Non riesco a collegarmi. Riprovo tra poco.'; tChiedi = setTimeout(chiedi, 10000); }
+  }
+
+  ['pointerdown', 'keydown'].forEach(n => addEventListener(n, () => { ultimoTocco = Date.now(); }, { passive: true, capture: true }));
+  document.addEventListener('visibilitychange', () => { if (!document.hidden) { if (fuori) chiedi(); else batti(); } });
+  addEventListener('online', () => { if (fuori) chiedi(); else batti(); });
+
+  /* ---- come si installa: solo a chi la sta guardando dal browser ---- */
+  const app = navigator.standalone || matchMedia('(display-mode: standalone)').matches, avvisoApp = $('installa');
+  const mela = /iPhone|iPad|iPod/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+  let proposta = null;
+  function istruzioni(t) {
+    if (app || leggi('schemi.senza-istruzioni')) return;
+    avvisoApp.hidden = false; avvisoApp.querySelector('p').textContent = t; avvisoApp.querySelector('.si').hidden = !proposta;
+    dispatchEvent(new Event('resize'));
+  }
+  const nascondi = () => { avvisoApp.hidden = true; dispatchEvent(new Event('resize')); };
+  addEventListener('beforeinstallprompt', e => { e.preventDefault(); proposta = e; istruzioni('Mettila sul dispositivo come app: si apre dalla sua icona.'); });
+  addEventListener('appinstalled', nascondi);
+  avvisoApp.querySelector('.si').onclick = () => { proposta?.prompt(); nascondi(); };
+  avvisoApp.querySelector('.no').onclick = () => { nascondi(); scrivi('schemi.senza-istruzioni', '1'); };
+  if (mela) istruzioni('Per averla come app: tocca Condividi, poi «Aggiungi alla schermata Home».');
+  if ('serviceWorker' in navigator && location.pathname.startsWith('/schemi/')) navigator.serviceWorker.register('sw.js').catch(() => {});
+
+  window.Deposito = { collection, doc, avvia() { copia = leggiCopia(); if (copia) emetti(true); batti(); } };
+})();
