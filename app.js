@@ -286,11 +286,11 @@ function modoLocale() {
 }
 
 /* ================= tela ================= */
-const KMIN = 0.2, KMAX = 2.5;
+const KMIN = 0.08, KMAX = 2.5, KPIENO = 1.4;             // KPIENO: quanto si ingrandisce al massimo da solo uno schema piccolo
 const piano = $('#piano'), mondo = $('#mondo'), gLinee = $('#g-linee'), tela = $('#tela'), scheda = $('#scheda');
 const elNodi = new Map(), dim = new Map();
 let toccato = false, caldo = {}, quadro = 0, animazione = 0;
-const largo = () => matchMedia('(min-width: 820px)').matches;
+const largo = () => matchMedia('(min-width: 820px), (orientation: landscape) and (min-width: 560px)').matches;
 
 function applicaVista() {
   const { x, y, k } = S.vista;
@@ -309,28 +309,40 @@ function animaVista(fine) {
   };
   animazione = requestAnimationFrame(passo);
 }
-function areaLibera() {
-  const r = piano.getBoundingClientRect();
-  const alto = $('.legenda').offsetHeight + 16;
-  let w = r.width, h = r.height - alto - 74;
-  if (S.sel) { if (largo()) w -= scheda.offsetWidth; else h = r.height - alto - scheda.offsetHeight; }
-  return { x: 0, y: alto, w: Math.max(140, w), h: Math.max(110, h) };
-}
-function centra(anima) {
-  const a = areaLibera();
-  let fine;
-  if (!S.nodi.size) fine = { k: 1, x: a.x + a.w / 2, y: a.y + a.h / 2 };
-  else {
-    let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
-    for (const n of S.nodi.values()) {
-      const d = dim.get(n.id) || { w: 172, h: 64 };
-      x0 = Math.min(x0, n.x - d.w / 2); x1 = Math.max(x1, n.x + d.w / 2);
-      y0 = Math.min(y0, n.y - d.h / 2); y1 = Math.max(y1, n.y + d.h / 2);
-    }
-    const k = lim(Math.min(a.w / (x1 - x0 + 40), a.h / (y1 - y0 + 40)), KMIN, 1);
-    fine = { k, x: a.x + a.w / 2 - (x0 + x1) / 2 * k, y: a.y + a.h / 2 - (y0 + y1) / 2 * k };
+/* L'inquadratura: tutto lo schema in vista, il più grande possibile, senza finire sotto la legenda, i pulsanti o la scheda. */
+const ARIA = 12;
+function misureMappa() {                                 // quanto occupa lo schema, linee ed etichette comprese
+  if (!S.nodi.size) return null;
+  if (quadro) disegnaArchi();
+  let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
+  for (const n of S.nodi.values()) {
+    const d = dim.get(n.id) || { w: 172, h: 64 };
+    x0 = Math.min(x0, n.x - d.w / 2); x1 = Math.max(x1, n.x + d.w / 2);
+    y0 = Math.min(y0, n.y - d.h / 2); y1 = Math.max(y1, n.y + d.h / 2);
   }
-  if (anima) animaVista(fine); else { S.vista = fine; applicaVista(); }
+  if (gLinee.childElementCount) { const b = gLinee.getBBox(); x0 = Math.min(x0, b.x); y0 = Math.min(y0, b.y); x1 = Math.max(x1, b.x + b.width); y1 = Math.max(y1, b.y + b.height); }
+  return { x0, y0, x1, y1, w: x1 - x0, h: y1 - y0 };
+}
+function inquadratura(m) {                               // prova tutti i rettangoli liberi dello schermo e tiene quello in cui lo schema viene più grande
+  const r = piano.getBoundingClientRect(), aperta = !!S.sel, lato = largo();
+  const W = Math.max(140, r.width - (aperta && lato ? scheda.offsetWidth : 0));
+  const H = Math.max(110, r.height - (aperta && !lato ? scheda.offsetHeight : parseFloat(getComputedStyle(scheda).paddingBottom) || 0));
+  const pieni = ['.legenda', '.attrezzi'].map(q => { const b = $(q).getBoundingClientRect(); return { x0: b.left - r.left, y0: b.top - r.top, x1: b.right - r.left, y1: b.bottom - r.top }; }).filter(b => b.y0 < H && b.x0 < W);
+  let meglio = null;
+  for (const x0 of [0, ...pieni.map(b => b.x1)]) for (const x1 of [W, ...pieni.map(b => b.x0)]) for (const y0 of [0, ...pieni.map(b => b.y1)]) for (const y1 of [H, ...pieni.map(b => b.y0)]) {
+    const w = x1 - x0 - 2 * ARIA, h = y1 - y0 - 2 * ARIA;
+    if (w < 40 || h < 40 || pieni.some(b => b.x0 < x1 && b.x1 > x0 && b.y0 < y1 && b.y1 > y0)) continue;
+    const k = lim(Math.min(w / m.w, h / m.h), KMIN, KPIENO), mw = Math.min(w, m.w * k) / 2 + ARIA, mh = Math.min(h, m.h * k) / 2 + ARIA;
+    const cx = lim(W / 2, x0 + mw, x1 - mw), cy = lim(H / 2, y0 + mh, y1 - mh), via = Math.hypot(cx - W / 2, cy - H / 2);   // più vicino possibile al centro dello schermo
+    if (!meglio || k > meglio.k * 1.01 || (k > meglio.k * .99 && via < meglio.via)) meglio = { k, cx, cy, via, x: x0, y: y0, w: x1 - x0, h: y1 - y0 };
+  }
+  return meglio || { k: KMIN, cx: W / 2, cy: H / 2, x: 0, y: 0, w: W, h: H };
+}
+function areaLibera() { return inquadratura(misureMappa() || { w: 172, h: 64 }); }
+function centra(anima) {
+  const m = misureMappa(), q = inquadratura(m || { w: 172, h: 64 });
+  const fine = m ? { k: q.k, x: q.cx - (m.x0 + m.x1) / 2 * q.k, y: q.cy - (m.y0 + m.y1) / 2 * q.k } : { k: 1, x: q.cx, y: q.cy };
+  if (anima) animaVista(fine); else { cancelAnimationFrame(animazione); S.vista = fine; applicaVista(); }
 }
 function mostraNodo(id) {
   const n = S.nodi.get(id); if (!n) return;
@@ -969,14 +981,14 @@ document.addEventListener('visibilitychange', () => { if (document.hidden) manda
 addEventListener('pagehide', mandaTutto);
 if (document.fonts && document.fonts.ready) document.fonts.ready.then(rimisura);
 let grande = null;
-new ResizeObserver(() => {                               // tablet girato, finestra divisa: la mappa torna al centro, o resta sul punto che si stava guardando
+new ResizeObserver(() => {                               // schermo girato o finestra divisa: subito, senza animazione, tutto lo schema in vista
   const r = piano.getBoundingClientRect(), p = grande; if (!r.width || !r.height) return;
   grande = { w: r.width, h: r.height };
   if (!p || (p.w === r.width && p.h === r.height) || !S.caricati.nodi) return;
-  cancelAnimationFrame(animazione);
-  if (!toccato && (!S.sel || largo())) return centra(false);
-  S.vista = { k: S.vista.k, x: S.vista.x + (r.width - p.w) / 2, y: S.vista.y + (r.height - p.h) / 2 }; applicaVista();
-  if (S.sel && S.sel.tipo === 'nodo') mostraNodo(S.sel.id);
+  if (p.w !== r.width) { toccato = false; if (gesto && gesto.tipo !== 'nodo') gesto = { tipo: 'niente' }; }
+  if (!toccato) centra(false);
+  else { cancelAnimationFrame(animazione); S.vista = { k: S.vista.k, x: S.vista.x, y: S.vista.y + (r.height - p.h) / 2 }; applicaVista(); }   // cambia solo l'altezza (tastiera, avviso in alto): resta quello che si guardava
+  if (S.sel && S.sel.tipo === 'nodo' && !largo()) mostraNodo(S.sel.id);
 }).observe(piano);
 
 /* ================= avvio ================= */

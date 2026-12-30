@@ -28,6 +28,7 @@
   --stretto: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
   --su: env(safe-area-inset-top, 0px);
   --giu: env(safe-area-inset-bottom, 0px);
+  --lato: min(400px, 50vw);   /* larghezza della scheda quando sta di fianco */
   color-scheme: light;
 }
 
@@ -168,13 +169,13 @@ button:disabled { opacity: .45; cursor: default; }
 #scheda.aperta { transform: none; visibility: visible; transition: transform .22s ease, visibility 0s; }
 #scheda:has(:is(input, textarea):focus) { max-height: 100%; }
 #scheda-corpo { flex: 1; min-height: 0; overflow-y: auto; overscroll-behavior: contain; padding: 12px 16px 26px; }
-@media (min-width: 820px) {
+@media (min-width: 820px), (orientation: landscape) and (min-width: 560px) {
   #scheda {
-    left: auto; top: 48px; width: 400px; max-height: none; border-top: 0; border-left: 1px solid var(--bordo);
+    left: auto; top: 48px; width: var(--lato); max-height: none; border-top: 0; border-left: 1px solid var(--bordo);
     border-radius: 0; box-shadow: -8px 0 30px rgba(20, 30, 50, .1); transform: translateX(105%);
   }
   #scheda:has(:is(input, textarea):focus) { max-height: none; }
-  body.con-scheda .attrezzi, body.con-scheda .tendina, body.con-scheda #guida, body.con-scheda #vuoto { left: calc((100% - 400px) / 2); }
+  body.con-scheda .attrezzi, body.con-scheda .tendina, body.con-scheda #guida, body.con-scheda #vuoto { left: calc((100% - var(--lato)) / 2); }
 }
 .testa { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
 .tipo { padding: 3px 10px; border-radius: 999px; font: 700 11.5px/1.5 var(--stretto); letter-spacing: .09em; text-transform: uppercase; }
@@ -258,7 +259,7 @@ input.c-nome {
 #avviso { bottom: calc(82px + var(--giu)); }
 #schemi { top: calc(52px + var(--su)); max-height: calc(100% - 66px - var(--su)); }
 #scheda { padding-bottom: var(--giu); }
-@media (min-width: 820px) { #scheda { top: calc(48px + var(--su)); } }
+@media (min-width: 820px), (orientation: landscape) and (min-width: 560px) { #scheda { top: calc(48px + var(--su)); } }
 
 /* ---------- come si installa, e la porta per un dispositivo nuovo ---------- */
 .installa { flex: none; display: flex; align-items: center; gap: 10px; padding: 8px 6px 8px 14px; background: var(--giallo-chiaro); color: var(--giallo-testo); border-bottom: 1px solid var(--giallo); font-size: 13px; line-height: 1.35; }
@@ -280,3 +281,21 @@ input.c-nome {
 @keyframes appare { 0%, 55% { opacity: 0; } 100% { opacity: 1; } }
 @media (prefers-reduced-motion: reduce) { #mondo.ordina .nodo { transition: none; } #g-linee.appare { animation: none; } }
 @media (max-width: 520px) { .attrezzi:has(#b-ordina:not([hidden])) button { padding: 0 10px; } .attrezzi:has(#b-ordina:not([hidden])) #t-centra { display: none; } }
+
+/* ---------- schermo orizzontale: legenda e pulsanti in colonna a sinistra, così lo schema usa tutta l'altezza ---------- */
+@media (orientation: landscape) {
+  #tela { margin-left: env(safe-area-inset-left, 0px); margin-right: env(safe-area-inset-right, 0px); }
+  .legenda { flex-direction: column; gap: 2px; }
+  .attrezzi, body.con-scheda .attrezzi { left: 8px; bottom: calc(10px + var(--giu)); transform: none; flex-direction: column; }
+  .attrezzi button { justify-content: flex-start; }
+  .tendina, body.con-scheda .tendina { left: 156px; bottom: calc(10px + var(--giu)); transform: none; }
+  #guida { top: 10px; }
+  #scheda { padding-right: env(safe-area-inset-right, 0px); }
+  #avviso { bottom: calc(16px + var(--giu)); }
+}
+@media (orientation: landscape) and (max-height: 480px) {
+  .legenda { padding: 4px 9px; font-size: 11.5px; line-height: 1.3; }
+  .legenda .lungo { display: none; } .legenda .corto { display: inline; }
+  .attrezzi { gap: 2px; padding: 4px; }
+  .attrezzi button { height: 36px; font-size: 13.5px; }
+}
