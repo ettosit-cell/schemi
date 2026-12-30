@@ -146,6 +146,21 @@
       await scrittura(l.map(x => x[0]), l.map(([p, d]) => ({ op: 'update', path: p, data: d })), () => { for (const [p, d] of l) { const o = docs.get(p); if (o) metti(p, { ...o.dati, ...d }, o.g, true); } });
     }
   };
+  const tutto = async ops => {                               // scritture di ogni tipo in un colpo solo: le usa «Annulla»
+    for (let i = 0; i < ops.length; i += 200) {
+      const l = ops.slice(i, i + 200);
+      await scrittura(l.map(o => o.path), l, () => {
+        for (const o of l) {
+          const v = docs.get(o.path);
+          if (o.op === 'set') metti(o.path, { ...o.data }, v?.g, true);
+          else if (o.op === 'update') { if (v) metti(o.path, { ...v.dati, ...o.data }, v.g, true); }
+          else { leva(o.path); for (const k of [...docs.keys()]) if (k.startsWith(o.path + '/')) leva(k); }
+        }
+      });
+    }
+  };
+  const vedi = p => { const o = docs.get(p); return o ? { ...o.dati } : null; };
+  const sotto = p => [...docs.keys()].filter(k => k.startsWith(p + '/'));
   const doc = p => ({
     set: dati => scrittura([p], [{ op: 'set', path: p, data: dati }], () => metti(p, { ...dati }, docs.get(p)?.g, true)),
     update: patch => insieme([[p, patch]]),
@@ -218,5 +233,5 @@
     return `${location.origin}${location.pathname}#invito=${segreto}`;
   }
 
-  window.Deposito = { collection, doc, insieme, invita, puoInvitare: () => puoInvitare, avvia() { copia = leggiCopia(); if (copia) emetti(true); batti(); } };
+  window.Deposito = { collection, doc, insieme, tutto, vedi, sotto, invita, puoInvitare: () => puoInvitare, avvia() { copia = leggiCopia(); if (copia) emetti(true); batti(); } };
 })();

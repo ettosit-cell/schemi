@@ -56,7 +56,11 @@ button:disabled { opacity: .45; cursor: default; }
 }
 .b-schema span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .b-schema svg { flex: none; }
-.stato { margin-left: auto; flex: none; font-size: 12.5px; color: var(--tenue); white-space: nowrap; }
+.b-indietro { flex: none; display: flex; align-items: center; gap: 6px; height: 38px; padding: 0 10px; border: 0; border-radius: 10px; background: none; font-weight: 600; font-size: 14px; }
+.b-indietro:disabled { opacity: .35; }
+#b-annulla { margin-left: auto; }
+@media (max-width: 350px) { .b-indietro span { display: none; } }
+.stato { flex: none; font-size: 12.5px; color: var(--tenue); white-space: nowrap; }
 .stato.attento { color: var(--modifica); font-weight: 600; }
 
 /* ---------- tela ---------- */
@@ -65,7 +69,7 @@ button:disabled { opacity: .45; cursor: default; }
   background: var(--tela);
 }
 #piano { position: absolute; inset: 0; touch-action: none; user-select: none; -webkit-user-select: none; -webkit-touch-callout: none; cursor: grab; }
-#linee { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; }
+#linee, #scritte { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; }
 #mondo { position: absolute; left: 0; top: 0; width: 0; height: 0; transform-origin: 0 0; }
 
 .nodo { position: absolute; transform: translate(-50%, -50%); cursor: pointer; }
@@ -277,9 +281,9 @@ input.c-nome {
 /* ---------- ordine automatico: i blocchi scivolano al loro posto, poi ricompaiono le linee ---------- */
 #piano.attesa { opacity: 0; }
 #mondo.ordina .nodo { transition: left .3s ease, top .3s ease; }
-#g-linee.appare { animation: appare .42s ease both; }
+#g-linee.appare, #g-scritte.appare { animation: appare .42s ease both; }
 @keyframes appare { 0%, 55% { opacity: 0; } 100% { opacity: 1; } }
-@media (prefers-reduced-motion: reduce) { #mondo.ordina .nodo { transition: none; } #g-linee.appare { animation: none; } }
+@media (prefers-reduced-motion: reduce) { #mondo.ordina .nodo { transition: none; } #g-linee.appare, #g-scritte.appare { animation: none; } }
 @media (max-width: 520px) { .attrezzi:has(#b-ordina:not([hidden])) button { padding: 0 10px; } .attrezzi:has(#b-ordina:not([hidden])) #t-centra { display: none; } }
 
 /* ---------- schermo orizzontale: legenda e pulsanti in colonna a sinistra, così lo schema usa tutta l'altezza ---------- */
@@ -299,3 +303,9 @@ input.c-nome {
   .attrezzi { gap: 2px; padding: 4px; }
   .attrezzi button { height: 36px; font-size: 13.5px; }
 }
+
+/* ---------- due frecce tra gli stessi due blocchi: una scheda sola, con quella toccata in evidenza ---------- */
+.etichetta.scelta { font-weight: 700; }
+.verso { margin-top: 14px; padding: 2px 0 2px 12px; border-left: 3px solid var(--bordo); }
+.verso.attiva { border-left-color: var(--accento); }
+.verso .titolo { margin: 0 0 8px; font-size: 16px; }

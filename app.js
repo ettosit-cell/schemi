@@ -134,17 +134,20 @@ function accoda(path, fn) {
   inCorso++; stato();
   const prova = () => fn().catch(e => e && e.code === 'unavailable' ? new Promise(r => setTimeout(r, 400 + Math.random() * 700)).then(fn) : Promise.reject(e));
   const p = (coda.get(path) || Promise.resolve()).then(prova).then(() => { erroreSalva = false; return true; }, e => { erroreSalva = true; avviso(msgErrore(e)); return false; })
-    .then(ok => { inCorso--; if (coda.get(path) === p) coda.delete(path); stato(); return ok; });
+    .then(ok => { inCorso--; if (coda.get(path) === p) { coda.delete(path); if (!attese.has(path)) sopra.delete(path); } stato(); return ok; });
   coda.set(path, p);
   return p;
 }
-function scrivi(path, dati, nuovo) {
+function scrivi(path, dati, nuovo, muto) {
   if (!db) { salvaLocale(); return Promise.resolve(true); }
+  if (!muto) segna([{ path, intero: true, prima: ultimo(path), dopo: { ...dati } }]);
+  sopra.set(path, { ...dati });
   if (nuovo) nuovi.add(path);
   return accoda(path, () => db.doc(path).set(dati)).then(ok => { nuovi.delete(path); return ok; });
 }
 function ritocca(path, patch, ms) {
   if (!db) return salvaLocale();
+  segna([ritocco(path, patch)], ms > 0);
   let a = attese.get(path);
   if (!a) attese.set(path, a = { patch: {}, t: 0 });
   Object.assign(a.patch, patch); clearTimeout(a.t);
@@ -158,14 +161,94 @@ function manda(path) {
 function ritoccaInsieme(lista) {                         // più ritocchi in una scrittura sola: gli altri li vedono arrivare tutti insieme
   if (!db) return salvaLocale();
   for (const [p] of lista) manda(p);
-  accoda(lista[0][0], () => db.insieme(lista));
+  segna(lista.map(([p, d]) => ritocco(p, d)));
+  accoda(lista[0][0], () => db.insieme(lista)).then(() => { for (const [p] of lista) if (!coda.has(p) && !attese.has(p)) sopra.delete(p); });
 }
 function mandaTutto() { for (const p of [...attese.keys()]) manda(p); if (S.locale) scriviLocale(); }
-function togli(path) {
+function togli(path, muto) {
   if (!db) { salvaLocale(); return Promise.resolve(true); }
+  if (!muto) { const prima = ultimo(path); if (prima) segna([{ path, intero: true, prima, dopo: null }]); }
+  sopra.set(path, null);
   const a = attese.get(path); if (a) { clearTimeout(a.t); attese.delete(path); }
   tolti.add(path);
   return accoda(path, () => db.doc(path).delete()).then(ok => { setTimeout(() => tolti.delete(path), 5000); return ok; });
+}
+/* ---------- «Annulla»: ogni azione ricorda com'erano prima i documenti che ha toccato ---------- */
+// Un'azione è tutto quello che parte dallo stesso tocco; quando si scrive, tutto quello che si scrive di fila nella stessa casella.
+// Annullando si rimette solo ciò che è ancora come l'ho lasciato io: se nel frattempo l'ha cambiato un altro, il suo lavoro resta.
+const sopra = new Map();    // percorso -> com'è adesso qui, finché la scrittura non è arrivata al deposito
+const fatte = [], rifare = [];
+let aperta = null, annullando = false;
+const ultimo = path => { const d = sopra.has(path) ? sopra.get(path) : db.vedi(path); return d ? { ...d } : null; };
+const valore = (d, k) => d && d[k] !== undefined ? d[k] : k === 'auto' ? true : '';
+const uguali = (a, b) => JSON.stringify(a) === JSON.stringify(b);
+function ritocco(path, patch) {
+  const ora = ultimo(path) || {}, prima = {};
+  for (const k in patch) prima[k] = valore(ora, k);
+  sopra.set(path, { ...ora, ...patch });
+  return { path, prima, dopo: { ...patch } };
+}
+function segna(cambi, scrivendo) {
+  const t = Date.now(), u = fatte[fatte.length - 1], sid = cambi[0].path.split('/')[1];
+  rifare.length = 0;
+  if (scrivendo && u && u.scrivendo && u.sid === sid && t - u.t < 5000 && uguali([u.cambi[0].path, Object.keys(u.cambi[0].dopo)], [cambi[0].path, Object.keys(cambi[0].dopo)])) { Object.assign(u.cambi[0].dopo, cambi[0].dopo); u.t = t; return segnaAnnulla(); }
+  if (!aperta || aperta.sid !== sid) {
+    aperta = { sid, cambi: [], t, scrivendo: !!scrivendo }; fatte.push(aperta); if (fatte.length > 100) fatte.shift();
+    setTimeout(() => { aperta = null; }, 0);
+  }
+  for (const c of cambi) {
+    const v = aperta.cambi.find(x => x.path === c.path);
+    if (v && !c.intero && v.dopo) { for (const k in c.prima) if (!v.intero && !(k in v.prima)) v.prima[k] = c.prima[k]; Object.assign(v.dopo, c.dopo); } else aperta.cambi.push(c);
+  }
+  segnaAnnulla();
+}
+function segnaAnnulla() { $('#b-annulla').disabled = !fatte.length || annullando; $('#b-rifai').hidden = !rifare.length; $('#b-rifai').disabled = annullando; }
+function racconta(e) {
+  const c = e.cambi, uno = c.find(x => x.path.includes('/nodi/')) || c[0], chi = k => { const d = uno.path.includes('/nodi/') ? { ...(db.vedi(uno.path) || {}), ...(uno.prima || {}), ...(uno.dopo || {}) } : null; return d && d.nome && d.nome.trim() ? k + ' «' + d.nome.trim().slice(0, 40) + '»' : k.replace(/ di$/, ''); };
+  if (/^schemi\/[^/]+$/.test(uno.path) && uno.intero) return uno.dopo ? 'schema nuovo' : 'schema eliminato';
+  if (uno.intero) return uno.path.includes('/archi/') ? (uno.dopo ? 'collegamento nuovo' : 'collegamento tolto') : uno.dopo ? 'blocco nuovo' : chi('eliminazione di');
+  const k = Object.keys(uno.dopo);
+  if (k.includes('x')) { const m = c.filter(x => x.dopo && 'x' in x.dopo && (x.dopo.x !== x.prima.x || x.dopo.y !== x.prima.y)); return m.length === 1 && c.length === 1 ? chi('spostamento di') : 'spostamento'; }
+  if (k.includes('auto')) return 'ordine automatico';
+  if (k.includes('livello')) return 'tipo di accesso';
+  if (k.includes('da')) return 'direzione della freccia';
+  if (k.includes('icona') || k.includes('colore')) return chi('aspetto di');
+  return k.includes('nome') ? 'nome' : 'testo';
+}
+async function annulla(indietro) {
+  const pila = indietro ? fatte : rifare;
+  if (annullando || !db || !pila.length) return;
+  if (document.activeElement && document.activeElement !== document.body) document.activeElement.blur();
+  finisciCollega(); mandaTutto(); aperta = null;
+  const e = pila.pop(), base = 'schemi/' + e.sid; annullando = true; segnaAnnulla();
+  try {
+    await Promise.all(e.cambi.map(c => coda.get(c.path)).filter(Boolean));
+    const ops = [], schema = e.cambi.find(c => c.path === base && c.intero), arrivo = schema && (indietro ? schema.prima : schema.dopo);
+    let saltati = 0;
+    if (schema && !arrivo) {                              // togliere uno schema intero: solo se dentro non c'è il lavoro di altri
+      const miei = new Set(e.cambi.map(c => c.path));
+      if (db.vedi(base) && !db.sotto(base).some(p => !miei.has(p))) ops.push({ op: 'delete', path: base }); else saltati++;
+    } else for (const c of e.cambi) {
+      const da = indietro ? c.dopo : c.prima, a = indietro ? c.prima : c.dopo, ora = db.vedi(c.path);
+      if (c.intero) {
+        const senzaPosto = d => { const { x, y, ...r } = d; return Object.entries(r).sort(); };
+        if (a ? !ora : ora && uguali(senzaPosto(ora), senzaPosto(da))) ops.push(a ? { op: 'set', path: c.path, data: a } : { op: 'delete', path: c.path }); else saltati++;
+      } else {
+        const patch = {};
+        if (ora) for (const k in da) if (uguali(valore(ora, k), da[k])) patch[k] = a[k];
+        if (Object.keys(patch).length) ops.push({ op: 'update', path: c.path, data: patch }); else saltati++;
+      }
+    }
+    if (!ops.length) return avviso('Qualcun altro l\'ha cambiato dopo di te: lo lascio com\'è.');
+    for (const o of ops) { tolti.delete(o.path); nuovi.delete(o.path); }
+    inCorso++; stato();
+    try { await db.tutto(ops); erroreSalva = false; }
+    catch (x) { erroreSalva = true; pila.push(e); return avviso(msgErrore(x)); }
+    finally { inCorso--; stato(); }
+    (indietro ? rifare : fatte).push(e);
+    if (S.sid !== e.sid && S.schemi.has(e.sid) && (!schema || arrivo)) { chiudiSchemi(); apri(e.sid); }
+    avviso((indietro ? 'Annullato: ' : 'Rifatto: ') + racconta(e) + '.' + (saltati ? ' Il resto l\'ha cambiato qualcun altro.' : ''));
+  } finally { annullando = false; segnaAnnulla(); }
 }
 const sovrapponi = (path, d) => { const a = attese.get(path); return a ? { ...d, ...a.patch } : d; };
 
@@ -253,7 +336,7 @@ function chiudiSchema() {
   for (const f of stacca) try { f(); } catch (e) {}
   stacca = []; S.sid = null; S.nodi.clear(); S.archi.clear(); S.sel = null; S.scelta = null;
   S.caricati.nodi = S.caricati.archi = false;
-  mondo.replaceChildren(); gLinee.replaceChildren(); elNodi.clear(); dim.clear(); visteDoc.clear();
+  mondo.replaceChildren(); gLinee.replaceChildren(); gScritte.replaceChildren(); elNodi.clear(); dim.clear(); visteDoc.clear();
   finisciCollega(); disegnaScheda(); document.body.classList.remove('con-scheda'); titolo();
 }
 function apri(sid) {
@@ -287,7 +370,7 @@ function modoLocale() {
 
 /* ================= tela ================= */
 const KMIN = 0.08, KMAX = 2.5, KPIENO = 1.4;             // KPIENO: quanto si ingrandisce al massimo da solo uno schema piccolo
-const piano = $('#piano'), mondo = $('#mondo'), gLinee = $('#g-linee'), tela = $('#tela'), scheda = $('#scheda');
+const piano = $('#piano'), mondo = $('#mondo'), gLinee = $('#g-linee'), gScritte = $('#g-scritte'), tela = $('#tela'), scheda = $('#scheda');
 const elNodi = new Map(), dim = new Map();
 let toccato = false, caldo = {}, quadro = 0, animazione = 0;
 const largo = () => matchMedia('(min-width: 820px), (orientation: landscape) and (min-width: 560px)').matches;
@@ -295,7 +378,7 @@ const largo = () => matchMedia('(min-width: 820px), (orientation: landscape) and
 function applicaVista() {
   const { x, y, k } = S.vista;
   mondo.style.transform = 'translate(' + x + 'px,' + y + 'px) scale(' + k + ')';
-  gLinee.setAttribute('transform', 'translate(' + x + ' ' + y + ') scale(' + k + ')');
+  for (const g of [gLinee, gScritte]) g.setAttribute('transform', 'translate(' + x + ' ' + y + ') scale(' + k + ')');
 }
 function animaVista(fine) {
   cancelAnimationFrame(animazione);
@@ -320,7 +403,7 @@ function misureMappa() {                                 // quanto occupa lo sch
     x0 = Math.min(x0, n.x - d.w / 2); x1 = Math.max(x1, n.x + d.w / 2);
     y0 = Math.min(y0, n.y - d.h / 2); y1 = Math.max(y1, n.y + d.h / 2);
   }
-  if (gLinee.childElementCount) { const b = gLinee.getBBox(); x0 = Math.min(x0, b.x); y0 = Math.min(y0, b.y); x1 = Math.max(x1, b.x + b.width); y1 = Math.max(y1, b.y + b.height); }
+  for (const g of [gLinee, gScritte]) if (g.childElementCount) { const b = g.getBBox(); x0 = Math.min(x0, b.x); y0 = Math.min(y0, b.y); x1 = Math.max(x1, b.x + b.width); y1 = Math.max(y1, b.y + b.height); }
   return { x0, y0, x1, y1, w: x1 - x0, h: y1 - y0 };
 }
 function inquadratura(m) {                               // prova tutti i rettangoli liberi dello schermo e tiene quello in cui lo schema viene più grande
@@ -403,7 +486,7 @@ function inOrdine() { const s = S.schemi.get(S.sid); return !!s && s.auto; }
 function riordina(anima) {
   clearTimeout(tOrdine);
   if (!inOrdine() || !S.nodi.size || (gesto && gesto.tipo === 'nodo' && gesto.mosso)) return disegnaArchi();
-  const nodi = perOrdine(), archi = [...S.archi.values()], k = JSON.stringify([nodi.map(n => [n.id, n.tipo, n.w, n.h]), archi.map(a => [a.id, a.tipo, a.da, a.a, a.etichetta.length]).sort()]);
+  const nodi = perOrdine(), archi = [...S.archi.values()], k = JSON.stringify([nodi.map(n => [n.id, n.tipo, n.w, n.h]), archi.map(a => [a.id, a.tipo, a.da, a.a, a.etichetta.trim()]).sort()]);
   if (k !== chiaveOrdine) { chiaveOrdine = k; posti = Ordine.disponi(nodi, archi); }
   let mosso = false;
   for (const n of S.nodi.values()) { const p = posti.get(n.id); if (p && (p.x !== n.x || p.y !== n.y)) { n.x = p.x; n.y = p.y; mosso = true; } }
@@ -412,8 +495,8 @@ function riordina(anima) {
 }
 function metti(anima) {                                  // porta i blocchi al loro posto; le linee ricompaiono quando sono arrivati
   if (anima) {
-    mondo.classList.add('ordina'); gLinee.classList.remove('appare'); void mondo.offsetWidth; gLinee.classList.add('appare');
-    clearTimeout(metti.t); metti.t = setTimeout(() => { mondo.classList.remove('ordina'); gLinee.classList.remove('appare'); }, 420);
+    mondo.classList.add('ordina'); for (const g of [gLinee, gScritte]) g.classList.remove('appare'); void mondo.offsetWidth; for (const g of [gLinee, gScritte]) g.classList.add('appare');
+    clearTimeout(metti.t); metti.t = setTimeout(() => { mondo.classList.remove('ordina'); for (const g of [gLinee, gScritte]) g.classList.remove('appare'); }, 420);
   }
   for (const [id, e] of elNodi) { const n = S.nodi.get(id); if (n) { e.style.left = n.x + 'px'; e.style.top = n.y + 'px'; } }
 }
@@ -452,7 +535,7 @@ function tracciato(p) {
 }
 function disegnaArchi() {
   cancelAnimationFrame(quadro); quadro = 0;
-  const fr = document.createDocumentFragment(), tutti = [...S.archi.values()].filter(a => S.nodi.has(a.da) && S.nodi.has(a.a)).sort((a, b) => (a.id < b.id ? -1 : 1)), nodi = perOrdine();
+  const fr = document.createDocumentFragment(), scr = document.createDocumentFragment(), tutti = [...S.archi.values()].filter(a => S.nodi.has(a.da) && S.nodi.has(a.a)).sort((a, b) => (a.id < b.id ? -1 : 1)), nodi = perOrdine();
   const k = JSON.stringify([nodi, tutti.map(a => [a.id, a.tipo, a.da, a.a, a.etichetta])]);
   if (k !== chiaveVie) { const t = performance.now(); chiaveVie = k; vie = Ordine.traccia(nodi, tutti); ultimeVie = performance.now(); quantoVie = ultimeVie - t; }
   for (const a of tutti) {
@@ -465,16 +548,32 @@ function disegnaArchi() {
     if (istr) {
       const bx = q[0] - ux * 11.5, by = q[1] - uy * 11.5;
       g.append(svg('path', { class: 'punta', d: 'M' + r1(q[0]) + ' ' + r1(q[1]) + 'L' + r1(bx - uy * 5) + ' ' + r1(by + ux * 5) + 'L' + r1(bx + uy * 5) + ' ' + r1(by - ux * 5) + 'Z' }));
-      if (via.etichetta) { const t = svg('text', { class: 'etichetta', x: r1(via.etichetta.x), y: r1(via.etichetta.y), 'text-anchor': via.etichetta.ancora }); t.textContent = a.etichetta.trim(); g.append(t); }
+      if (via.etichetta) {
+        const q = via.etichetta, t = svg('text', { class: 'etichetta' + (scelto ? ' scelta' : ''), 'text-anchor': q.ancora, 'data-di': a.id });
+        q.righe.forEach((r, i) => { const s = svg('tspan', { x: r1(q.x), y: r1(q.y + i * Ordine.RIGA) }); s.textContent = r; t.append(s); });
+        scr.append(t);
+      }
     } else g.append(svg('circle', { class: 'capo', cx: r1(q[0]), cy: r1(q[1]), r: 3.8 }));
     fr.append(g);
   }
-  gLinee.replaceChildren(fr);
+  gLinee.replaceChildren(fr); gScritte.replaceChildren(scr);
 }
 function rimisura() { for (const [id, e] of elNodi) dim.set(id, misura(e)); riordina(); if (!toccato && S.caricati.nodi) centra(); }
 
 /* ---------- gesti: trascinare un blocco, spostare la tela, pizzicare per ingrandire ---------- */
 const punt = new Map();
+function arcoVicino(cx, cy) {
+  const r = piano.getBoundingClientRect(), v = S.vista, x = (cx - r.left - v.x) / v.k, y = (cy - r.top - v.y) / v.k;
+  let meglio = null, d = Math.max(13, 17 / v.k);
+  for (const [id, via] of vie) {
+    if (!S.archi.has(id)) continue;
+    let m = Infinity; const p = via.punti, q = via.etichetta && via.etichetta.r;
+    for (let i = 1; i < p.length; i++) m = Math.min(m, Math.hypot(x - lim(x, Math.min(p[i - 1][0], p[i][0]), Math.max(p[i - 1][0], p[i][0])), y - lim(y, Math.min(p[i - 1][1], p[i][1]), Math.max(p[i - 1][1], p[i][1]))));
+    if (q && x > q.l - 3 && x < q.r + 3 && y > q.t - 3 && y < q.b + 3) m = Math.min(m, 2.5);
+    if (m < d) { d = m; meglio = id; }
+  }
+  return meglio;
+}
 let gesto = null;
 piano.addEventListener('pointerdown', e => {
   if (e.pointerType === 'mouse' && e.button !== 0) return;
@@ -488,10 +587,10 @@ piano.addEventListener('pointerdown', e => {
     toccato = true; return;
   }
   if (punt.size > 2) return;
-  const en = e.target.closest && e.target.closest('.nodo'), ea = e.target.closest && e.target.closest('[data-arco]');
+  const en = e.target.closest && e.target.closest('.nodo');
   const n = en && S.nodi.get(en.dataset.id);
   gesto = n ? { tipo: 'nodo', id: n.id, sx: e.clientX, sy: e.clientY, x0: n.x, y0: n.y, mosso: false }
-    : { tipo: 'fondo', arco: ea ? ea.getAttribute('data-arco') : null, sx: e.clientX, sy: e.clientY, v0: { ...S.vista }, mosso: false };
+    : { tipo: 'fondo', arco: arcoVicino(e.clientX, e.clientY), sx: e.clientX, sy: e.clientY, v0: { ...S.vista }, mosso: false };
 });
 piano.addEventListener('pointermove', e => {
   const p = punt.get(e.pointerId); if (!p || !gesto) return;
@@ -522,7 +621,7 @@ function fineGesto(e) {
   if (punt.size) return;
   gesto = null;
   if (g.tipo === 'nodo') { if (g.mosso) fineTrascina(g); else if (e.type === 'pointerup') toccaNodo(g.id); }
-  else if (g.tipo === 'fondo' && !g.mosso && e.type === 'pointerup') { if (g.arco && S.archi.has(g.arco) && !S.collega) seleziona({ tipo: 'arco', id: g.arco }); else toccaFondo(); }
+  else if (g.tipo === 'fondo' && !g.mosso && e.type === 'pointerup') { if (g.arco && S.archi.has(g.arco) && !(S.collega && S.collega.da)) { finisciCollega(); seleziona({ tipo: 'arco', id: g.arco }); } else toccaFondo(); }
 }
 piano.addEventListener('pointerup', fineGesto);
 piano.addEventListener('pointercancel', fineGesto);
@@ -559,13 +658,13 @@ function toccaNodo(id) {
   if (S.collega) {
     if (!S.collega.da) S.collega.da = id;
     else if (S.collega.da === id) S.collega.da = null;
-    else { collegaNodi(S.collega.da, id); S.collega.da = null; }
+    else if (collegaNodi(S.collega.da, id)) return finisciCollega();   // fatto: si torna subito a toccare normalmente
     return segnaCollega();
   }
   seleziona({ tipo: 'nodo', id });
 }
 function toccaFondo() {
-  if (S.collega) { S.collega.da = null; return segnaCollega(); }
+  if (S.collega) return finisciCollega();
   if (S.sel) seleziona(null);
 }
 
@@ -573,7 +672,7 @@ function toccaFondo() {
 function segnaCollega() {
   const c = S.collega, g = $('#guida');
   $('#b-collega').setAttribute('aria-pressed', String(!!c));
-  $('#t-collega').textContent = c ? 'Fine' : 'Collega';
+  $('#t-collega').textContent = c ? 'Esci' : 'Collega';
   g.hidden = !c;
   if (c) g.textContent = c.da ? 'Ora tocca il blocco da collegare a ' + nomeDi(S.nodi.get(c.da)) : 'Tocca il primo blocco';
   for (const [id, e] of elNodi) e.classList.toggle('origine', !!c && c.da === id);
@@ -582,11 +681,16 @@ function finisciCollega() { S.collega = null; segnaCollega(); }
 function collegaNodi(idA, idB) {
   const A = S.nodi.get(idA), B = S.nodi.get(idB); if (!A || !B) return;
   const sA = A.tipo === 'strumento', sB = B.tipo === 'strumento';
-  if (sA && sB) return avviso('Uno strumento si collega a un agente o a delle persone.');
+  if (sA && sB) { avviso('Uno strumento si collega a un agente o a delle persone.'); return false; }
   if (sA || sB) {
     const chi = sA ? B : A, cosa = sA ? A : B;
-    if (creaArco('accesso', chi.id, cosa.id)) avviso(nomeDi(chi) + ' può vedere ' + nomeDi(cosa) + '. Tocca la linea per cambiare.');
-  } else if (creaArco('istruzioni', idA, idB)) avviso(nomeDi(A) + ' dà istruzioni a ' + nomeDi(B) + '.');
+    if (!creaArco('accesso', chi.id, cosa.id)) return false;
+    avviso(nomeDi(chi) + ' può vedere ' + nomeDi(cosa) + '. Tocca la linea per cambiare.');
+  } else {
+    if (!creaArco('istruzioni', idA, idB)) return false;
+    avviso(nomeDi(A) + ' dà istruzioni a ' + nomeDi(B) + '. Tocca la freccia per scriverci sopra.');
+  }
+  return true;
 }
 function creaArco(tipo, da, a) {
   if ([...S.archi.values()].some(o => o.tipo === tipo && o.da === da && o.a === a)) { avviso('Sono già collegati così.'); return null; }
@@ -783,16 +887,30 @@ function cambiaAspetto(id, patch) {
   const n = S.nodi.get(id); if (!n) return;
   Object.assign(n, patch); ritocca(pNodo(id), patch, 0); disegnaNodo(id); riempiListe(n);
 }
+function segnaVerso() { document.querySelectorAll('#scheda-corpo .verso').forEach(e => e.classList.toggle('attiva', !!S.sel && e.dataset.verso === S.sel.id)); }
 function schedaArco(a) {
   const da = S.nodi.get(a.da), verso = S.nodi.get(a.a), out = [testa('t-arco', 'Collegamento')];
   const vai = n => el('button', { class: 'b', type: 'button', text: 'Apri ' + nomeDi(n), onclick: () => seleziona({ tipo: 'nodo', id: n.id }) });
   if (a.tipo === 'istruzioni') {
-    out.push(el('h2', { class: 'titolo', text: nomeDi(da) + ' → ' + nomeDi(verso) }), el('p', { class: 'sez-d', text: nomeDi(da) + ' dà istruzioni a ' + nomeDi(verso) + '.' }));
-    const c = el('input', { type: 'text', id: 'c-etichetta', autocomplete: 'off', placeholder: 'Per esempio: correzioni', 'aria-label': 'Che cosa gli passa' });
-    c.value = a.etichetta;
-    c.addEventListener('input', () => { const arco = S.archi.get(a.id); if (!arco) return; arco.etichetta = c.value; ritocca(pArco(a.id), { etichetta: c.value }, 700); chiediArchi(); if (inOrdine()) ordinaTraPoco(); });
-    c.addEventListener('blur', () => { if (S.sid) manda(pArco(a.id)); });
-    out.push(sezione(0, 'Che cosa gli passa', 'Facoltativo: compare scritto sulla freccia.', c));
+    const altra = [...S.archi.values()].find(o => o.tipo === 'istruzioni' && o.da === a.a && o.a === a.da), freccia = o => nomeDi(S.nodi.get(o.da)) + ' → ' + nomeDi(S.nodi.get(o.a));
+    const casella = (o, id) => {
+      const c = el('textarea', { id, rows: '2', autocomplete: 'off', placeholder: 'Per esempio: correzioni', 'aria-label': 'Che cosa gli passa: ' + freccia(o) });
+      c.value = o.etichetta;
+      c.addEventListener('focus', () => { if (S.sel && S.sel.id !== o.id && S.archi.has(o.id)) { S.sel = { tipo: 'arco', id: o.id }; disegnaArchi(); segnaVerso(); } });
+      c.addEventListener('input', () => { const arco = S.archi.get(o.id); if (!arco) return; arco.etichetta = c.value; cresci(c); ritocca(pArco(o.id), { etichetta: c.value }, 700); chiediArchi(); if (inOrdine()) ordinaTraPoco(); });
+      c.addEventListener('blur', () => { if (S.sid) manda(pArco(o.id)); });
+      return c;
+    };
+    const elimina = o => el('button', { class: 'b pericolo', type: 'button', text: altra ? 'Elimina questa freccia' : 'Elimina il collegamento', onclick: () => eliminaArco(o.id) });
+    if (altra) {                                         // due frecce tra gli stessi due: si scrive su tutte e due da qui, senza dover toccare quella giusta
+      out.push(el('p', { class: 'sez-d', text: 'Tra questi due ci sono due frecce, una per verso.' }));
+      [a, altra].sort((x, y) => (x.id < y.id ? -1 : 1)).forEach((o, i) => out.push(el('section', { class: 'sez verso', 'data-verso': o.id }, el('h2', { class: 'titolo', text: freccia(o) }), casella(o, 'c-etichetta' + (i ? '-2' : '')), el('div', { class: 'fila' }, elimina(o)))));
+      out.push(el('div', { class: 'fila' }, vai(da), vai(verso)));
+      requestAnimationFrame(segnaVerso);
+      return out;
+    }
+    out.push(el('h2', { class: 'titolo', text: freccia(a) }), el('p', { class: 'sez-d', text: nomeDi(da) + ' dà istruzioni a ' + nomeDi(verso) + '.' }));
+    out.push(sezione(0, 'Che cosa gli passa', 'Facoltativo: compare scritto sulla freccia.', casella(a, 'c-etichetta')));
     out.push(el('div', { class: 'fila' }, el('button', { class: 'b', type: 'button', text: 'Inverti la direzione', onclick: () => inverti(a.id) }), vai(da), vai(verso)));
   } else {
     out.push(el('h2', { class: 'titolo', text: nomeDi(da) + ' e ' + nomeDi(verso) }), el('p', { class: 'sez-d', text: 'Che cosa può fare ' + nomeDi(da) + ' con ' + nomeDi(verso) + '?' }));
@@ -886,9 +1004,10 @@ async function duplicaSchema() {
   if (db) {
     nuovi.add('schemi/' + id);
     S.schemi.set(id, nSchema(id, dati));
-    await scrivi('schemi/' + id, dati, true);
-    await aGruppi(nodi, ([k, d]) => scrivi('schemi/' + id + '/nodi/' + k, d));
-    await aGruppi(archi, ([k, d]) => scrivi('schemi/' + id + '/archi/' + k, d));
+    await scrivi('schemi/' + id, dati, true, true);
+    await aGruppi(nodi, ([k, d]) => scrivi('schemi/' + id + '/nodi/' + k, d, false, true));
+    await aGruppi(archi, ([k, d]) => scrivi('schemi/' + id + '/archi/' + k, d, false, true));
+    aperta = null; segna([['', dati], ...nodi.map(([k, d]) => ['/nodi/' + k, d]), ...archi.map(([k, d]) => ['/archi/' + k, d])].map(([p, d]) => ({ path: 'schemi/' + id + p, intero: true, prima: null, dopo: d })));
   } else {
     scriviLocale();
     locale.schemi[id] = { ...dati, nodi: Object.fromEntries(nodi), archi: Object.fromEntries(archi) };
@@ -898,10 +1017,11 @@ async function duplicaSchema() {
 }
 async function eliminaSchema() {
   const sid = S.sid; if (!sid) return;
-  chiudiSchemi(); tolti.add('schemi/' + sid);
-  chiudiSchema(); S.schemi.delete(sid);
-  if (db) await togli('schemi/' + sid); else scriviLocale();   // il database toglie anche i suoi blocchi e le sue linee, in un colpo solo
-  dopoSchemi(); avviso('Schema eliminato.');
+  chiudiSchemi(); mandaTutto();
+  if (db) { aperta = null; segna(['schemi/' + sid, ...db.sotto('schemi/' + sid)].map(path => ({ path, intero: true, prima: ultimo(path), dopo: null })).filter(c => c.prima)); }
+  tolti.add('schemi/' + sid); chiudiSchema(); S.schemi.delete(sid);
+  if (db) await togli('schemi/' + sid, true); else scriviLocale();   // il database toglie anche i suoi blocchi e le sue linee, in un colpo solo
+  dopoSchemi(); avviso('Schema eliminato. «Annulla» lo rimette.');
 }
 function comeTesto() {
   const s = S.schemi.get(S.sid), nodi = [...S.nodi.values()].sort(perNome), archi = [...S.archi.values()], r = ['SCHEMA: ' + (s ? s.nome : '')];
@@ -909,8 +1029,8 @@ function comeTesto() {
   const elenco = l => l.length ? l.join('; ') : 'nessuno';
   const legami = n => ({
     acc: archi.filter(a => a.tipo === 'accesso' && a.da === n.id && S.nodi.has(a.a)).map(a => nm(a.a) + ' (' + (a.livello === 'modifica' ? 'può modificare' : 'può solo vedere') + ')'),
-    da: archi.filter(a => a.tipo === 'istruzioni' && a.da === n.id && S.nodi.has(a.a)).map(a => nm(a.a) + (a.etichetta.trim() ? ' (' + a.etichetta.trim() + ')' : '')),
-    ric: archi.filter(a => a.tipo === 'istruzioni' && a.a === n.id && S.nodi.has(a.da)).map(a => nm(a.da) + (a.etichetta.trim() ? ' (' + a.etichetta.trim() + ')' : '')),
+    da: archi.filter(a => a.tipo === 'istruzioni' && a.da === n.id && S.nodi.has(a.a)).map(a => nm(a.a) + (a.etichetta.trim() ? ' (' + a.etichetta.trim().replace(/\s+/g, ' ') + ')' : '')),
+    ric: archi.filter(a => a.tipo === 'istruzioni' && a.a === n.id && S.nodi.has(a.da)).map(a => nm(a.da) + (a.etichetta.trim() ? ' (' + a.etichetta.trim().replace(/\s+/g, ' ') + ')' : '')),
   });
   for (const n of nodi.filter(n => n.tipo === 'persone')) {
     const l = legami(n);
@@ -970,10 +1090,13 @@ $('#b-collega').addEventListener('click', () => {
   if (S.nodi.size < 2) return avviso('Servono almeno due blocchi da collegare.');
   seleziona(null); S.collega = { da: null }; segnaCollega();
 });
+$('#b-annulla').addEventListener('click', () => annulla(true));
+$('#b-rifai').addEventListener('click', () => annulla(false));
 $('#b-ordina').addEventListener('click', () => { chiudiTendina(); rimettiInOrdine(); });
 $('#b-centra').addEventListener('click', () => { chiudiTendina(); toccato = false; centra(true); });
 scheda.addEventListener('focusin', e => { if (/^(INPUT|TEXTAREA)$/.test(e.target.tagName)) setTimeout(() => { if (document.activeElement === e.target) e.target.scrollIntoView({ block: 'nearest' }); }, 320); });
 document.addEventListener('keydown', e => {
+  if ((e.ctrlKey || e.metaKey) && /^[zy]$/i.test(e.key) && !/^(INPUT|TEXTAREA)$/.test((document.activeElement || {}).tagName)) { e.preventDefault(); return annulla(!(e.shiftKey || /y/i.test(e.key))); }
   if (e.key !== 'Escape') return;
   if (!$('#schemi').hidden) chiudiSchemi(); else if (!$('#menu-aggiungi').hidden) chiudiTendina(); else if (S.collega) finisciCollega(); else if (S.scelta) { S.scelta = null; disegnaScheda(); } else if (S.sel) seleziona(null);
 });
