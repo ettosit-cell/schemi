@@ -623,8 +623,8 @@ for (const l of porteDi(a)) if (porteDi(b).includes(l)) s = Math.min(s, (l.max -
             }
           }
         };
-        cerca([0]); if (best.c > 24) cerca([14, 28, 44, 62, 84]);   // troppo stretto lì accanto: un po' più in là
-        messe.push(best.r); e = { x: best.x, y: best.r.t + 10.5, ancora: best.ancora, righe: best.righe, r: best.r };
+        cerca([0]); if (best && best.c > 24) cerca([14, 28, 44, 62, 84]);   // troppo stretto lì accanto: un po' più in là
+        if (best) messe.push(best.r); if (best) e = { x: best.x, y: best.r.t + 10.5, ancora: best.ancora, righe: best.righe, r: best.r };
       }
       ris.set(w.id, { punti: w.pt, etichetta: e, bivi: [] });
     }
