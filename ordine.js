@@ -242,60 +242,129 @@
   const corpo = n => n.tipo === 'strumento' ? { l: n.x - n.tw / 2, r: n.x + n.tw / 2, t: n.y + n.ty - n.th / 2, b: n.y + n.ty + n.th / 2 } : cassa(n);
   // Le quattro uscite di un blocco: asse della linea che esce, verso, dove tocca, e il tratto di lato dove può attaccarsi.
   function lati(n) {
-    const R = cassa(n), C = corpo(n), a = n.tipo === 'strumento' ? 7 : 11, cx = n.x, cy = (C.t + C.b) / 2;
+    const R = cassa(n), C = corpo(n), a = n.tipo === 'strumento' ? 7 : 11, sotto = n.tipo === 'strumento' ? 10 : 0, cx = n.x, cy = (C.t + C.b) / 2;   // sotto uno strumento c'è il nome, più largo dell'icona
     return [
       { h: true, v: 1, tocca: C.r + STACCO, fuori: R.r + M, min: C.t + a, max: C.b - a, centro: cy },
       { h: true, v: -1, tocca: C.l - STACCO, fuori: R.l - M, min: C.t + a, max: C.b - a, centro: cy },
-      { h: false, v: 1, tocca: R.b + STACCO, fuori: R.b + M, min: C.l + a, max: C.r - a, centro: cx },
+      { h: false, v: 1, tocca: R.b + STACCO, fuori: R.b + M, min: C.l + a - sotto, max: C.r - a + sotto, centro: cx },
       { h: false, v: -1, tocca: C.t - STACCO, fuori: R.t - M, min: C.l + a, max: C.r - a, centro: cx },
     ];
   }
 
-  function strade(nodi, archi) {
-    const N = new Map(nodi.map(n => [n.id, n])), R = nodi.map(n => ({ id: n.id, ...cassa(n) })), L = new Map(nodi.map(n => [n.id, lati(n)])), out = new Map();
-    const unici = l => [...new Set(l.map(Math.round))].sort((a, b) => a - b);
-    const xs = unici(nodi.flatMap(n => [n.x, n.x - n.w / 2 - M, n.x + n.w / 2 + M])), ys = unici(nodi.flatMap(n => { const c = corpo(n); return [(c.t + c.b) / 2, n.y - n.h / 2 - M, n.y + n.h / 2 + M]; }));
-    const nx = xs.length, ny = ys.length, dove = (l, v) => l.indexOf(Math.round(v));
-    const chiuso = new Uint8Array(nx * ny);
-    for (const r of R) for (let i = 0; i < nx; i++) if (xs[i] > r.l - M + 1 && xs[i] < r.r + M - 1) for (let j = 0; j < ny; j++) if (ys[j] > r.t - M + 1 && ys[j] < r.b + M - 1) chiuso[i * ny + j] = 1;
-    const usoH = new Uint8Array(nx * ny), usoV = new Uint8Array(nx * ny);     // tratti già presi: da (i,j) verso destra / verso il basso
-    const costo = new Float64Array(nx * ny * 2), giro = new Int32Array(nx * ny * 2), padre = new Int32Array(nx * ny * 2); let ora = 0;
-
+  // Ogni linea cerca la strada che incrocia meno le altre, senza allungarsi troppo. Poi si ricomincia da capo più volte:
+  // si toglie una linea alla volta e la si rimette sapendo dove sono passate tutte le altre, finché nessuna cambia più.
+  const INCROCIO = 120, CURVA = 40;                    // quanto vale evitare un incrocio, e una curva, in punti di strada
+  function strade(nodi, archi, { giri = 1, da = null, scritte = null, prima = 0, chiDi = a => a.fascio || a.id } = {}) {
+    const N = new Map(nodi.map(n => [n.id, n])), R = nodi.map(n => ({ id: n.id, ...cassa(n) })), L = da ? da.L : new Map(nodi.map(n => [n.id, lati(n)])), out = new Map();
+    const buoni = archi.filter(a => N.has(a.da) && N.has(a.a) && a.da !== a.a);
     const libero = (a, b, c, d, no) => !R.some(r => !no.includes(r.id) && r.l - 6 < c && r.r + 6 > a && r.t - 6 < d && r.b + 6 > b);
-    const inFila = new Map(); for (const a of archi) { const A = N.get(a.da), B = N.get(a.a); if (a.tipo === 'istruzioni' && A && B && Math.abs(A.x - B.x) < 24 && A.y < B.y) inFila.set(B.id, A.id); }
-    const quante = new Map(nodi.filter(n => n.tipo === 'strumento').map(n => [n.id, archi.filter(a => a.a === n.id).length]));
+    const inFila = new Map(); for (const a of buoni) { const A = N.get(a.da), B = N.get(a.a); if (a.tipo === 'istruzioni' && Math.abs(A.x - B.x) < 24 && A.y < B.y) inFila.set(B.id, A.id); }
+    const quante = new Map(nodi.filter(n => n.tipo === 'strumento').map(n => [n.id, buoni.filter(a => a.a === n.id).length]));
     function dritta(A, B, istr) {                        // se i due blocchi si guardano, una linea sola
       let best = null;
       for (const p of L.get(A.id)) for (const q of L.get(B.id)) {
-        if (p.h !== q.h || p.v === q.v || (q.tocca - p.tocca) * p.v < 14 || (istr && !p.h && Math.abs(A.x - B.x) > 24)) continue;
+        if (p.h !== q.h || p.v === q.v || (istr && !p.h && Math.abs(A.x - B.x) > 24)) continue;
+        let da = p.tocca; const a0 = q.tocca; if ((a0 - da) * p.v < 14) { if (istr || (a0 - da) * p.v < 3) continue; da -= p.v * (STACCO - 1); }   // quasi attaccati: un tratto corto, ma dritto
         const lo = Math.max(p.min, q.min), hi = Math.min(p.max, q.max); if (hi < lo || (hi - lo < 10 && (quante.get(A.id) > 1 || quante.get(B.id) > 1) && !istr)) continue;   // troppo stretto per uno strumento usato da più agenti: non ci passerebbe nessun'altra linea
-        const c = lim(A.tipo === 'strumento' ? p.centro : B.tipo === 'strumento' ? q.centro : (p.centro + q.centro) / 2, lo, hi), a = Math.min(p.tocca, q.tocca), b = Math.max(p.tocca, q.tocca);
+        const c = Math.round(lim(A.tipo === 'strumento' ? p.centro : B.tipo === 'strumento' ? q.centro : (p.centro + q.centro) / 2, lo, hi)), a = Math.min(da, a0), b = Math.max(da, a0);
         if (!(p.h ? libero(a, c, b, c, [A.id, B.id]) : libero(c, a, c, b, [A.id, B.id]))) continue;
-        if (!best || b - a < best.n) best = { n: b - a, p, q, pt: p.h ? [[p.tocca, c], [q.tocca, c]] : [[c, p.tocca], [c, q.tocca]] };
+        if (!best || b - a < best.n) best = { n: b - a, p, q, c, pt: p.h ? [[da, c], [a0, c]] : [[c, da], [c, a0]] };
       }
       return best;
     }
-    function cerca(A, B, a, lato, miei) {                // lato e miei: per i rami di una freccia che si divide (da dove esce, e i tratti già suoi)
-      ora++;
-      const heap = [], su = (k, f) => { let i = heap.length; heap.push([f, k]); while (i) { const p = (i - 1) >> 1; if (heap[p][0] <= heap[i][0]) break; [heap[p], heap[i]] = [heap[i], heap[p]]; i = p; } };
-      const giu = () => { const r = heap[0], u = heap.pop(); if (heap.length) { heap[0] = u; let i = 0; for (;;) { let m = i; const s = 2 * i + 1; if (s < heap.length && heap[s][0] < heap[m][0]) m = s; if (s + 1 < heap.length && heap[s + 1][0] < heap[m][0]) m = s + 1; if (m === i) break; [heap[m], heap[i]] = [heap[i], heap[m]]; i = m; } } return r; };
-      const pref = (n, l, altro) => {                   // istruzioni: da sotto a sopra; accessi: di fianco
-        if (a.tipo === 'istruzioni') {                   // in giù: esce da sotto ed entra da sopra (di lato se sopra c'è già la freccia di un altro); in su: di lato
-          const su = !l.h && l.v < 0, giu = !l.h && l.v > 0;
-          if (B.y - A.y > (A.h + B.h) / 2 + 10) return n === A ? (giu ? 0 : l.h ? 130 : 200) : su ? (inFila.has(B.id) && inFila.get(B.id) !== A.id ? 60 : 0) : l.h ? (inFila.has(B.id) ? 14 : 160) : 200;
-          if (A.y - B.y > (A.h + B.h) / 2 + 10) return l.h ? 8 : (n === A ? su : giu) ? 45 : 70;
-          return l.h ? 0 : 40;
+    const dritte = new Map(buoni.map(a => [a.id, dritta(N.get(a.da), N.get(a.a), a.tipo === 'istruzioni')]));
+
+    const unici = l => [...new Set(l.map(Math.round))].sort((a, b) => a - b), dr = [...dritte.values()].filter(Boolean);
+    const xs = unici([...nodi.flatMap(n => [n.x, n.x - n.w / 2 - M, n.x + n.w / 2 + M]), ...dr.filter(d => !d.p.h).map(d => d.c)]), ys = unici([...nodi.flatMap(n => { const c = corpo(n); return [(c.t + c.b) / 2, n.y - n.h / 2 - M, n.y + n.h / 2 + M]; }), ...dr.filter(d => d.p.h).map(d => d.c)]);
+    const nx = xs.length, ny = ys.length, nv = nx * ny, dove = (l, v) => l.indexOf(Math.round(v));
+    const chiuso = new Uint8Array(nv);
+    for (const r of R) for (let i = 0; i < nx; i++) if (xs[i] > r.l - M + 1 && xs[i] < r.r + M - 1) for (let j = 0; j < ny; j++) if (ys[j] > r.t - M + 1 && ys[j] < r.b + M - 1) chiuso[i * ny + j] = 1;
+    // i corridoi: quante linee ci stanno affiancate in ogni tratto, e quali piste passano nello stesso corridoio
+    const posti = [new Uint8Array(nv).fill(99), new Uint8Array(nv).fill(99)], pista1 = [new Uint8Array(nv), new Uint8Array(nv)], pista2 = [new Uint8Array(nv), new Uint8Array(nv)], uso = [new Uint8Array(nv), new Uint8Array(nv)];
+    for (const o of [0, 1]) {                            // o = 0 tratti orizzontali, da (i,j) verso destra; 1 verticali, verso il basso
+      const [lungo, largo, nl, nw] = o ? [ys, xs, ny, nx] : [xs, ys, nx, ny];
+      for (let u = 0; u < nl - 1; u++) {
+        const vicini = R.map(r => (o ? [r.t, r.b, r.l, r.r] : [r.l, r.r, r.t, r.b])).filter(r => r[0] - 4 < lungo[u + 1] && r[1] + 4 > lungo[u]);
+        for (let w = 0; w < nw; w++) {
+          let a = -1e9, b = 1e9; for (const r of vicini) if (r[3] <= largo[w]) a = Math.max(a, r[3]); else if (r[2] >= largo[w]) b = Math.min(b, r[2]);
+          if (b - a > 160) continue;
+          const t = o ? w * ny + u : u * ny + w; posti[o][t] = Math.max(1, Math.floor((b - a - 18) / SEP) + 1);
+          let p = w, q = w; while (p && largo[p - 1] > a) p--; while (q < nw - 1 && largo[q + 1] < b) q++; pista1[o][t] = p; pista2[o][t] = q;
         }
-        const sotto = Math.abs(altro.y - n.y) > (altro.h + n.h) / 2 + 20 && Math.abs(altro.x - n.x) < 280;
-        return l.h ? 0 : n.tipo === 'strumento' ? (sotto ? 0 : 12) : sotto ? 4 : 34;
-      };
+      }
+    }
+    const pieno = (o, t) => {                            // quante linee di troppo ci sarebbero in quel corridoio
+      const cap = posti[o][t]; if (cap === 99) return 0;
+      const i = (t / ny) | 0, j = t % ny; let n = 1; for (let k = pista1[o][t]; k <= pista2[o][t]; k++) n += uso[o][o ? k * ny + j : i * ny + k];
+      return Math.max(0, n - cap);
+    };
+    const ostacolo = [Array(scritte ? nv : 0), Array(scritte ? nv : 0)], sulleScritte = (o, t, chi) => { let c = 0; for (const [di, q] of ostacolo[o][t]) if (di !== chi) c += q; return c; };
+    if (scritte) for (const { chi, r } of scritte) for (const o of [0, 1]) for (let i = 0; i < nx - (o ? 0 : 1); i++) for (let j = 0; j < ny - (o ? 1 : 0); j++) {      // passare sopra una scritta costa come un incrocio e mezzo
+      const x1 = xs[i], y1 = ys[j], x2 = o ? x1 : xs[i + 1], y2 = o ? ys[j + 1] : y1, dentro = o ? x1 > r.l - 5 && x1 < r.r + 5 ? Math.min(y2, r.b) - Math.max(y1, r.t) : 0 : y1 > r.t - 5 && y1 < r.b + 5 ? Math.min(x2, r.r) - Math.max(x1, r.l) : 0;
+      if (dentro > 0) { const t = i * ny + j; (ostacolo[o][t] = ostacolo[o][t] || []).push([chi, dentro / (o ? r.b - r.t : r.r - r.l) * INCROCIO * 1.5 + 6]); }
+    }
+    // chi passa in ogni punto, e da che parte entra ed esce. Lati: 0 destra, 1 sotto, 2 sinistra, 3 sopra
+    const passa = Array(nv).fill(null), aiLati = new Map(), cavi = new Map(), versoDi = s => (s.h ? (s.v > 0 ? 2 : 0) : s.v > 0 ? 3 : 1);      // versoDi: dal punto fuori dal blocco, da che parte sta il blocco
+    const latoTra = (v, w) => (w === v + 1 ? 1 : w === v - 1 ? 3 : w > v ? 0 : 2);
+    function segna(t, piu) {                             // mette (o toglie) una linea sulla griglia
+      const { via, chi } = t; if (!via) return;
+      const suoi = cavi.get(chi) || new Map(); cavi.set(chi, suoi);
+      for (let z = 1; z < via.length; z++) { const o = Math.abs(via[z] - via[z - 1]) >= ny ? 0 : 1, e = Math.min(via[z - 1], via[z]), k = e * 2 + o, n = (suoi.get(k) || 0) + piu; if (n) suoi.set(k, n); else suoi.delete(k); if (n === (piu > 0 ? 1 : 0)) uso[o][e] += piu; }
+      via.forEach((v, z) => {
+        if (piu < 0) { passa[v] = passa[v].filter(q => q.t !== t); if (!passa[v].length) passa[v] = null; return; }
+        (passa[v] = passa[v] || []).push({ t, chi, e1: z ? latoTra(v, via[z - 1]) : versoDi(t.p), e2: z < via.length - 1 ? latoTra(v, via[z + 1]) : versoDi(t.q) });
+      });
+      for (const [s, v] of [[t.p, via[0]], [t.q, via[via.length - 1]]]) { const l = aiLati.get(s) || new Map(), k = chi + ' ' + v, n = (l.get(k) || 0) + piu; if (n) l.set(k, n); else l.delete(k); aiLati.set(s, l); }
+    }
+    const lati2 = (q, e) => (q.e1 === e ? q.e2 : q.e2 === e ? q.e1 : -1);
+    const padre = new Int32Array(nv * 2), partenza = new Uint8Array(nv * 2);
+    // Incroci con le altre linee passando in v da e1 a e2. All'uscita da un tratto in comune si torna indietro a vedere da che parte
+    // si era entrati: lungo i padri della ricerca (k), oppure lungo una strada già scritta (via, z, e da che lato parte).
+    function incroci(v, e1, e2, chi, k, via, z, inizio) {
+      const l = passa[v]; if (!l) return 0; const visti = [], conta = q => { if (!visti.includes(q.chi)) visti.push(q.chi); };      // un cavo con più linee si incrocia una volta sola
+      for (const q of l) {
+        if (q.chi === chi) continue;
+        const a = lati2(q, e1), b = lati2(q, e2);
+        if (a < 0 && b < 0) { if ((e1 + e2) % 2 === 0 && (q.e1 + q.e2) % 2 === 0 && e1 !== e2) conta(q); continue; }
+        if (a < 0 || a === e2) continue;                 // si entra ora nel tratto in comune, oppure si prosegue insieme
+        const qui = ((e2 - e1 + 4) % 4) - ((a - e1 + 4) % 4); let esce = null, u = v, kk = k, y = z;
+        for (;;) {
+          let w, f1, f2;
+          if (via) { if (--y < 0) break; w = via[y]; f2 = latoTra(w, u); f1 = y ? latoTra(w, via[y - 1]) : inizio; }
+          else { const p = padre[kk]; if (p === -1) break; w = p >> 1; f2 = latoTra(w, u); f1 = padre[p] === -1 ? partenza[p] : latoTra(w, padre[p] >> 1); kk = p; }
+          u = w; let r = null; if (passa[w]) for (const x of passa[w]) if (x.t === q.t) { r = x; break; } if (!r) break;
+          const c = lati2(r, f2); if (c < 0) break; if (c !== f1) { esce = ((f1 - f2 + 4) % 4) - ((c - f2 + 4) % 4); break; }
+        }
+        if (esce !== null && Math.sign(esce) === Math.sign(qui)) conta(q);
+      }
+      return visti.length;
+    }
+
+    const hf = [], hk = [];                              // la coda: costi e chiavi, il più piccolo in cima
+    function su(k, f) { let i = hf.length; hf.push(f); hk.push(k); while (i) { const p = (i - 1) >> 1; if (hf[p] <= f) break; hf[i] = hf[p]; hk[i] = hk[p]; i = p; } hf[i] = f; hk[i] = k; }
+    function giu() { const f = hf.pop(), k = hk.pop(), n = hf.length; if (!n) return; let i = 0; for (;;) { let s = 2 * i + 1; if (s >= n) break; if (s + 1 < n && hf[s + 1] < hf[s]) s++; if (hf[s] >= f) break; hf[i] = hf[s]; hk[i] = hk[s]; i = s; } hf[i] = f; hk[i] = k; }
+    const costo = new Float64Array(nv * 2), giro = new Int32Array(nv * 2); let ora = 0;
+    const pref = (n, l, altro, a, A, B) => {             // istruzioni: da sotto a sopra; accessi: di fianco
+      if (a.tipo === 'istruzioni') {                     // in giù: esce da sotto ed entra da sopra (di lato se sopra c'è già la freccia di un altro); in su: di lato
+        const su = !l.h && l.v < 0, giu = !l.h && l.v > 0;
+        if (B.y - A.y > (A.h + B.h) / 2 + 10) return n === A ? (giu ? 0 : l.h ? 130 : 200) : su ? (inFila.has(B.id) && inFila.get(B.id) !== A.id ? 60 : 0) : l.h ? (inFila.has(B.id) ? 14 : 160) : 200;
+        if (A.y - B.y > (A.h + B.h) / 2 + 10) return l.h ? 8 : (n === A ? su : giu) ? 45 : 70;
+        return l.h ? 0 : 40;
+      }
+      const sotto = Math.abs(altro.y - n.y) > (altro.h + n.h) / 2 + 20 && Math.abs(altro.x - n.x) < 280;
+      return l.h ? 0 : n.tipo === 'strumento' ? (sotto ? 0 : 12) : sotto ? 4 : 34;
+    };
+    const stretto = s => { const n = (aiLati.has(s) ? aiLati.get(s).size : 0) + 1, cap = Math.floor((s.max - s.min) / 8) + 1; return n > cap ? (n - cap) * 60 : 0; };   // un lato con troppe linee attaccate
+    function cerca(A, B, a, peso, lato, miei) {          // lato e miei: per i rami di una freccia che si divide (da dove esce, e i tratti già suoi)
+      ora++;
+      const chi = chiDi(a); if (!miei && cavi.has(chi) && cavi.get(chi).size) miei = cavi.get(chi); hf.length = hk.length = 0;
       const porte = (n, altro) => {
         const l = [];
         for (const s of L.get(n.id)) {
           const fisso = s.h ? dove(xs, s.fuori) : dove(ys, s.fuori), lista = s.h ? ys : xs; if (fisso < 0) continue;
           if (lato && n === A && s !== lato) continue;
-          const unica = lato && n === A ? lista.reduce((m, v) => (Math.abs(v - s.centro) < Math.abs(m - s.centro) ? v : m), Infinity) : null;
-          for (let k = 0; k < lista.length; k++) if (lista[k] >= s.min && lista[k] <= s.max && (unica === null || lista[k] === unica)) { const v = s.h ? fisso * ny + k : k * ny + fisso; if (!chiuso[v]) l.push({ v, s, c: Math.abs(s.fuori - s.tocca) + Math.abs(lista[k] - s.centro) * (a.tipo === 'istruzioni' ? 4 : .7) + pref(n, s, altro) }); }
+          const unica = lato && n === A ? lista.reduce((m, v) => (Math.abs(v - s.centro) < Math.abs(m - s.centro) ? v : m), Infinity) : null, base = Math.abs(s.fuori - s.tocca) + pref(n, s, altro, a, A, B) + stretto(s);
+          for (let k = 0; k < lista.length; k++) if (lista[k] >= s.min && lista[k] <= s.max && (unica === null || lista[k] === unica)) { const v = s.h ? fisso * ny + k : k * ny + fisso; if (!chiuso[v]) l.push({ v, s, c: base + Math.abs(lista[k] - s.centro) * (a.tipo === 'istruzioni' ? 4 : .7) }); }
         }
         return l;
       };
@@ -303,58 +372,82 @@
       for (const p of porte(B, A)) { const k = p.v * 2 + (p.s.h ? 0 : 1); if (!arrivi.has(k) || arrivi.get(k).c > p.c) arrivi.set(k, p); }
       const bx = B.x, by = B.y, stima = v => (miei ? .3 : 1) * (Math.max(0, Math.abs(xs[(v / ny) | 0] - bx) - B.w / 2 - M) + Math.max(0, Math.abs(ys[v % ny] - by) - B.h / 2 - M));
       const prova = (k, c, da) => { if (giro[k] === ora && costo[k] <= c) return; giro[k] = ora; costo[k] = c; padre[k] = da; su(k, c + stima(k >> 1)); };
-      for (const p of porte(A, B)) { const k = p.v * 2 + (p.s.h ? 0 : 1); if (giro[k] !== ora || costo[k] > p.c) { par.set(k, p); prova(k, p.c, -1); } }
+      for (const p of porte(A, B)) { const k = p.v * 2 + (p.s.h ? 0 : 1); if (giro[k] !== ora || costo[k] > p.c) { par.set(k, p); partenza[k] = versoDi(p.s); prova(k, p.c, -1); } }
+      const conta = (k, e2) => { const v = k >> 1; return passa[v] ? incroci(v, padre[k] === -1 ? partenza[k] : latoTra(v, padre[k] >> 1), e2, chi, k) * peso : 0; };
       let fine = null;
-      while (heap.length) {
-        const [f, k] = giu(); if (fine && f >= fine.c) break;
+      while (hf.length) {
+        const f = hf[0], k = hk[0]; giu(); if (fine && f >= fine.c) break;
         const c = costo[k], v = k >> 1, d = k & 1, i = (v / ny) | 0, j = v % ny; if (f > c + stima(v) + 1e-6) continue;
         const inizio = padre[k] === -1 ? par.get(k) : null;
-        const e = arrivi.get(k); if (e && (!fine || c + e.c < fine.c)) fine = { c: c + e.c, k, e };
-        for (const [ii, jj, dd] of [[i + 1, j, 0], [i - 1, j, 0], [i, j + 1, 1], [i, j - 1, 1]]) {
+        const e = arrivi.get(k); if (e) { const t = c + e.c + conta(k, versoDi(e.s)); if (!fine || t < fine.c) fine = { c: t, k, e }; }
+        for (let m = 0; m < 4; m++) {
+          const ii = m === 0 ? i + 1 : m === 2 ? i - 1 : i, jj = m === 1 ? j + 1 : m === 3 ? j - 1 : j, dd = m & 1;
           if (ii < 0 || jj < 0 || ii >= nx || jj >= ny) continue;
-          const w = ii * ny + jj; if (chiuso[w]) continue;
+          const w = ii * ny + jj; if (chiuso[w] || (padre[k] !== -1 && w === padre[k] >> 1)) continue;
           if (inizio) { const s = inizio.s, verso = s.h ? (dd === 0 ? ii - i : 0) : (dd === 1 ? jj - j : 0); if (verso === -s.v) continue; }   // non si torna dentro il blocco
-          const len = dd ? Math.abs(ys[jj] - ys[j]) : Math.abs(xs[ii] - xs[i]), t = dd ? i * ny + Math.min(j, jj) : Math.min(i, ii) * ny + j;
-          const presi = dd ? usoV[t] : usoH[t], mio = miei && miei.has(t * 2 + dd), incrocia = dd ? (i && usoH[v - ny] && usoH[v] ? 1 : 0) : (j && usoV[v - 1] && usoV[v] ? 1 : 0);
-          prova(w * 2 + dd, c + len * (mio ? .3 : 1 + Math.min(.5, presi * .12)) + (dd !== d ? 46 : 0) + incrocia * 16, k);
+          const len = dd ? Math.abs(ys[jj] - ys[j]) : Math.abs(xs[ii] - xs[i]), t = Math.min(v, w), mio = miei && miei.has(t * 2 + dd);
+          prova(w * 2 + dd, c + len * (mio ? .3 : 1 + Math.min(.3, uso[dd][t] * .06) + pieno(dd, t) * 3) + (dd !== d ? CURVA : 0) + (scritte && ostacolo[dd][t] ? sulleScritte(dd, t, chi) : 0) + conta(k, m), k);
         }
       }
       if (!fine) return null;
       const via = []; let k = fine.k; for (;;) { via.push(k >> 1); if (padre[k] === -1) break; k = padre[k]; }
       via.reverse();
       const inizio = par.get(k), pt = via.map(v => [xs[(v / ny) | 0], ys[v % ny]]);
-      const usa = segna => { for (let z = 1; z < via.length; z++) { const p = Math.min(via[z - 1], via[z]), o = Math.abs(via[z] - via[z - 1]) >= ny; segna(p, o); } };
-      if (!lato) usa((p, o) => { if (o) usoH[p]++; else usoV[p]++; });
       pt.unshift(inizio.s.h ? [inizio.s.tocca, pt[0][1]] : [pt[0][0], inizio.s.tocca]);
       const u = pt[pt.length - 1]; pt.push(fine.e.s.h ? [fine.e.s.tocca, u[1]] : [u[0], fine.e.s.tocca]);
-      return { p: inizio.s, q: fine.e.s, pt, usa, c: fine.c };
+      return { p: inizio.s, q: fine.e.s, pt, via, chi, c: fine.c };
+    }
+    const lunga = pt => pt.slice(1).reduce((s, p, i) => s + Math.abs(p[0] - pt[i][0]) + Math.abs(p[1] - pt[i][1]), 0);
+    function migliore(o) {                               // la strada di una linea sola, senza giri troppo lunghi per scansare un incrocio
+      const { A, B, a } = o, d = dritte.get(a.id), diretto = Math.max(0, Math.abs(A.x - B.x) - (A.w + B.w) / 2) + Math.max(0, Math.abs(A.y - B.y) - (A.h + B.h) / 2);
+      let t = null;
+      if (d) {                                           // la linea dritta, se c'è: vince se non incrocia troppo
+        const c0 = d.p.h ? dove(ys, d.c) : dove(xs, d.c), [da, al] = d.p.h ? [d.pt[0][0], d.pt[1][0]] : [d.pt[0][1], d.pt[1][1]], lista = d.p.h ? xs : ys, via = [];
+        for (let k = 0; k < lista.length; k++) if (lista[k] > Math.min(da, al) && lista[k] < Math.max(da, al)) via.push(d.p.h ? k * ny + c0 : c0 * ny + k);
+        if (al < da) via.reverse();
+        let n = 0; const chi = chiDi(a); const da0 = versoDi(d.p); via.forEach((v, z) => { n += passa[v] ? incroci(v, z ? latoTra(v, via[z - 1]) : da0, z < via.length - 1 ? latoTra(v, via[z + 1]) : versoDi(d.q), chi, -1, via, z, da0) : 0; });
+        t = { p: d.p, q: d.q, pt: d.pt.map(p => [...p]), via, chi, c: d.n + n * INCROCIO * .6 + stretto(d.p) + stretto(d.q) }; if (!n && t.c < d.n + 1) return t;
+      }
+      for (const peso of [INCROCIO, INCROCIO / 2, INCROCIO / 5, 4]) {
+        const s = cerca(A, B, a, peso); if (!s) break;
+        if (peso > 4 && lunga(s.pt) > diretto * 1.4 + 260) continue;
+        return t && t.c <= s.c ? t : s;
+      }
+      return t;
     }
     function ramifica(l) {                               // una freccia che arriva a più blocchi: esce da un punto solo, fa più strada possibile insieme e poi si divide
       let best = null;
       for (const lato of L.get(l[0].A.id)) {
         const miei = new Set(), rami = []; let c = 0;
-        for (const o of l) { const t = cerca(o.A, o.B, o.a, lato, miei); if (!t) break; c += t.c; t.usa((p, o) => miei.add(p * 2 + (o ? 0 : 1))); rami.push(t); }
+        for (const o of l) { const t = cerca(o.A, o.B, o.a, INCROCIO / 2, lato, miei); if (!t) break; c += t.c; for (let z = 1; z < t.via.length; z++) miei.add(Math.min(t.via[z - 1], t.via[z]) * 2 + (Math.abs(t.via[z] - t.via[z - 1]) >= ny ? 0 : 1)); rami.push(t); }
         if (rami.length === l.length && (!best || c < best.c)) best = { c, rami };
       }
-      if (!best) return false;
-      best.rami.forEach((t, i) => { t.usa((p, o) => { if (o) usoH[p]++; else usoV[p]++; }); t.pt = pulisci(t.pt); out.set(l[i].a.id, t); });
-      return true;
+      return best && best.rami;
     }
 
-    const ordine = archi.filter(a => N.has(a.da) && N.has(a.a) && a.da !== a.a).map(a => { const A = N.get(a.da), B = N.get(a.a); return { a, A, B, d: Math.abs(A.x - B.x) + Math.abs(A.y - B.y) }; })
+    const ordine = buoni.map(a => { const A = N.get(a.da), B = N.get(a.a); return { a, A, B, d: Math.abs(A.x - B.x) + Math.abs(A.y - B.y) }; })
       .sort((x, y) => (x.a.tipo === 'istruzioni' ? 0 : 1) - (y.a.tipo === 'istruzioni' ? 0 : 1) || x.d - y.d || perId(x.a.id, y.a.id));
-    const fasci = new Set();
-    for (const o of ordine) {
-      if (o.a.fascio) {
-        if (fasci.has(o.a.fascio) && out.has(o.a.id)) continue;
-        const l = ordine.filter(x => x.a.fascio === o.a.fascio); if (!fasci.has(o.a.fascio) && l.length > 1) { fasci.add(o.a.fascio); if (ramifica(l)) continue; }
+    const gruppi = [], fasci = new Set();                // una linea, oppure i rami di una freccia tutti insieme
+    for (const o of ordine) { const f = o.a.fascio, l = f ? ordine.filter(x => x.a.fascio === f) : [o]; if (l.length < 2) gruppi.push([o]); else if (!fasci.has(f)) { fasci.add(f); gruppi.push(l); } }
+    if (prima === 1) gruppi.sort((x, y) => y[0].d - x[0].d || perId(x[0].a.id, y[0].a.id)); else if (prima === 2) gruppi.reverse();      // partenze diverse danno disegni diversi: si tiene il più pulito
+    if (da) for (const [id, t] of da.out) { const s = { ...t, pt: t.netti }; out.set(id, s); segna(s, 1); }
+    for (let g = 0; g < giri; g++) {
+      let cambiate = 0;
+      for (const l of gruppi) {
+        const vecchie = l.map(o => out.get(o.a.id)); vecchie.forEach(t => t && segna(t, -1));
+        const nuove = (l.length > 1 && ramifica(l)) || l.map(migliore);
+        nuove.forEach((t, i) => {
+          if (!t) {                                      // blocchi attaccati: un gomito e basta
+            const { A, B } = l[i], p = L.get(A.id)[B.x >= A.x ? 0 : 1], q = L.get(B.id)[B.y >= A.y ? 3 : 2]; t = { p, q, pt: [[p.tocca, p.centro], [q.centro, p.centro], [q.centro, q.tocca]] };
+          }
+          if (!vecchie[i] || String(vecchie[i].via) !== String(t.via) || vecchie[i].p !== t.p || vecchie[i].q !== t.q) cambiate++;
+          out.set(l[i].a.id, t); segna(t, 1);
+        });
       }
-      const t = dritta(o.A, o.B, o.a.tipo === 'istruzioni') || cerca(o.A, o.B, o.a);
-      if (t) { t.pt = pulisci(t.pt); out.set(o.a.id, t); continue; }
-      const p = L.get(o.A.id)[o.B.x >= o.A.x ? 0 : 1], q = L.get(o.B.id)[o.B.y >= o.A.y ? 3 : 2];      // blocchi attaccati: un gomito e basta
-      out.set(o.a.id, { p, q, pt: [[p.tocca, p.centro], [q.centro, p.centro], [q.centro, q.tocca]] });
+      if (!cambiate) break;
     }
-    return { out, R, N };
+    for (const t of out.values()) { t.netti = pulisci(t.pt); t.pt = t.netti.map(p => [...p]); }
+    return { out, R, L };
   }
   function pulisci(pt) {
     const r = [];
@@ -373,10 +466,40 @@
     return v;
   }
 
-  function traccia(nodi, archi) {
+  // Le linee dello stesso tipo verso lo stesso strumento sono un cavo solo: partono insieme e si dividono dove serve.
+  const cavo = a => (a.fascio ? 'f ' + a.fascio : a.tipo === 'accesso' ? 'c ' + a.a + ' ' + a.livello : 'i ' + a.id);
+  // veloce: mentre si trascina un blocco. Altrimenti si provano più disegni e si tiene il più pulito.
+  function traccia(nodi, archi, veloce) {
     nodi = nodi.map(n => ({ ty: 0, tw: n.w, th: n.h, ...n }));
-    const { out, R } = strade(nodi, archi), di = new Map(archi.map(a => [a.id, a])), ramo = a => (a.tipo !== 'istruzioni' ? null : a.fascio ? 'f ' + a.fascio : a.da + ' ' + (a.etichetta || '').trim()),   // si uniscono solo i rami della stessa freccia, o frecce che dicono la stessa cosa
-      vie = [...out].map(([id, o]) => ({ id, ...o, ramo: ramo(di.get(id)) }));
+    if (veloce) return rifinisci(nodi, archi, strade(nodi, archi, { chiDi: cavo }));
+    let best = null; const chi = new Map(archi.map(a => [a.id, cavo(a)]));
+    for (const prima of [0, 1, 2]) {
+      let s = strade(nodi, archi, { giri: 4, prima, chiDi: cavo }), r = rifinisci(nodi, archi, s);
+      for (let g = 0; g < 2; g++) {
+        const v = sporco(archi, r); if (!best || v < best.v - 1) best = { v, r };
+        const scritte = [...r].filter(([, w]) => w.etichetta).map(([id, w]) => ({ chi: chi.get(id), r: w.etichetta.r })); if (g || !scritte.length) break;
+        s = strade(nodi, archi, { giri: 3, prima, da: s, scritte, chiDi: cavo }); r = rifinisci(nodi, archi, s);      // le altre linee si scansano dalle scritte
+      }
+    }
+    return best.r;
+  }
+  // Quanto è confuso un disegno: incroci, tratti attaccati, scritte attraversate, curve e strada. Più basso è meglio.
+  function sporco(archi, vie) {
+    const di = new Map(archi.map(a => [a.id, a])), seg = []; let v = 0;
+    const visti = new Set(), insieme = (a, b) => cavo(a) === cavo(b) || (a.tipo === 'istruzioni' && b.tipo === 'istruzioni' && a.da === b.da && (a.fascio || '') === (b.fascio || '') && (!!a.fascio || (a.etichetta || '').trim() === (b.etichetta || '').trim()));
+    for (const [id, { punti: p }] of vie) for (let i = 1; i < p.length; i++) { const [x1, y1] = p[i - 1], [x2, y2] = p[i], h = Math.abs(y1 - y2) < .01, a = h ? x1 : y1, b = h ? x2 : y2; v += Math.abs(a - b) + 30; seg.push({ a: di.get(id), h, c: h ? y1 : x1, l: Math.min(a, b), r: Math.max(a, b) }); }
+    for (let i = 0; i < seg.length; i++) for (let j = i + 1; j < seg.length; j++) {
+      const s = seg[i], t = seg[j]; if (insieme(s.a, t.a)) continue;
+      if (s.h === t.h) { const o = Math.min(s.r, t.r) - Math.max(s.l, t.l); if (o > 4 && Math.abs(s.c - t.c) < 8) v += o * (8 - Math.abs(s.c - t.c)) * .4; }
+      else if (t.c > s.l + .5 && t.c < s.r - .5 && s.c > t.l + .5 && s.c < t.r - .5) { const k = [cavo(s.a), cavo(t.a)].sort().join('|') + Math.round(s.c) + ' ' + Math.round(t.c); if (!visti.has(k)) { visti.add(k); v += INCROCIO; } }
+    }
+    for (const { etichetta: e } of vie.values()) if (e) { v += Math.max(0, e.righe.length - 4) * 40; for (const s of seg) { const [l, r, a, b] = s.h ? [s.l, s.r, s.c, s.c] : [s.c, s.c, s.l, s.r]; if (l < e.r.r - 1 && r > e.r.l + 1 && a < e.r.b - 1 && b > e.r.t + 1) v += INCROCIO * 1.5; } }
+    return v;
+  }
+
+  function rifinisci(nodi, archi, { out, R }) {
+    const di = new Map(archi.map(a => [a.id, a])), ramo = a => (a.tipo !== 'istruzioni' ? cavo(a) : a.fascio ? 'f ' + a.fascio : 'd ' + a.da + ' ' + (a.etichetta || '').trim()),   // si uniscono solo i rami della stessa freccia, o frecce che dicono la stessa cosa
+      vie = [...out].map(([id, o]) => ({ id, ...o, pt: o.netti.map(p => [...p]), ramo: ramo(di.get(id)) }));
     // ogni linea diventa una fila di tratti: asse, coordinata, e l'intervallo in cui si può spostare senza toccare niente
     for (const w of vie) w.seg = w.pt.slice(1).map((b, i) => { const a = w.pt[i], h = Math.abs(a[1] - b[1]) < .5; return { w, i, h, c: h ? a[1] : a[0] }; });
     const capoDi = (s, fin) => { const { w, i } = s, p = w.pt[i], q = w.pt[i + 1], k = s.h ? 0 : 1; return fin ? Math.max(p[k], q[k]) : Math.min(p[k], q[k]); };
@@ -399,6 +522,10 @@
         s.lo = -Infinity; s.hi = Infinity; s.porta = primo || ultimo;
         if (primo) { s.lo = Math.max(s.lo, w.p.min); s.hi = Math.min(s.hi, w.p.max); }
         if (ultimo) { s.lo = Math.max(s.lo, w.q.min); s.hi = Math.min(s.hi, w.q.max); }
+        if (s.porta) for (const r of R) {
+          const [r1, r2, q1, q2] = h ? [r.l, r.r, r.t, r.b] : [r.t, r.b, r.l, r.r], o = di.get(w.id); if (r.id === o.da || r.id === o.a || r1 - 2 > s.b || r2 + 2 < s.a) continue;
+          if (q2 <= s.ora) s.lo = Math.max(s.lo, Math.min(s.ora, q2 + 6)); else if (q1 >= s.ora) s.hi = Math.min(s.hi, Math.max(s.ora, q1 - 6));
+        }
         s.vuole = s.ora;
         if (!s.porta) {
           for (const r of R) {
@@ -412,7 +539,7 @@
       }
       const tronco = new Map(seg.map(s => [s, s])), capo = s => { while (tronco.get(s) !== s) s = tronco.get(s); return s; };
       for (let i = 0; i < seg.length; i++) for (let j = i + 1; j < seg.length; j++) {
-        const a = seg[i], b = seg[j]; if (a.w === b.w || !a.w.ramo || a.w.ramo !== b.w.ramo || Math.abs(a.c - b.c) > (a.i === 1 && b.i === 1 && !a.porta && !b.porta ? 120 : .5) || a.a > b.b + 1 || b.a > a.b + 1) continue;
+        const a = seg[i], b = seg[j]; if (a.w === b.w || !a.w.ramo || a.w.ramo !== b.w.ramo || Math.abs(a.c - b.c) > (a.w.ramo[0] !== 'c' && a.i === 1 && b.i === 1 && !a.porta && !b.porta ? 120 : .5) || a.a > b.b + 1 || b.a > a.b + 1) continue;
         const p = capo(a), q = capo(b); if (p === q || Math.max(p.lo, q.lo) > Math.min(p.hi, q.hi)) continue;
         tronco.set(q, p); p.lo = Math.max(p.lo, q.lo); p.hi = Math.min(p.hi, q.hi); p.vuole = (p.vuole + q.vuole) / 2; p.x = lim(p.vuole, p.lo, p.hi);
       }
@@ -430,20 +557,48 @@ for (const l of porteDi(a)) if (porteDi(b).includes(l)) s = Math.min(s, (l.max -
         const p = capo(a), q = capo(b), dritto = numero.get(p) < numero.get(q), k = dritto ? numero.get(p) + ' ' + numero.get(q) : numero.get(q) + ' ' + numero.get(p), v = voti.get(k) || { p: dritto ? p : q, q: dritto ? q : p, d: 0, s: 3 };
         v.d += dritto ? d : -d; v.s = Math.max(v.s, s); voti.set(k, v);
       }
-      const coppie = [...voti.values()].map(v => (v.d > 0 ? [v.q, v.p, v.s] : [v.p, v.q, v.s])).map(([p, q, s]) => [p, q, Math.max(3, Math.min(s, q.hi - p.lo))]);
+      // prima chi sta prima: un ordine solo, senza giri a vuoto (se tre linee si contraddicono, cede il voto più debole)
+      const coppie = [], dopo = new Map(), arriva = (da, a) => { const visti = new Set([da]), pila = [da]; while (pila.length) { const u = pila.pop(); if (u === a) return true; for (const w of dopo.get(u) || []) if (!visti.has(w)) { visti.add(w); pila.push(w); } } return false; };
+      for (const v of [...voti.values()].sort((a, b) => Math.abs(b.d) - Math.abs(a.d))) {
+        let [a, b] = v.d > 0 ? [v.q, v.p] : [v.p, v.q]; if (b.hi - a.lo < 3 || arriva(b, a)) { if (a.hi - b.lo < 3 || arriva(a, b)) continue; [a, b] = [b, a]; }
+        if (!dopo.has(a)) dopo.set(a, new Set()); dopo.get(a).add(b); coppie.push({ a, b, s: v.s });
+      }
+      const capi = [...new Set(coppie.flatMap(c => [c.a, c.b]))], grado = new Map(capi.map(s => [s, 0])), fila = []; for (const c of coppie) grado.set(c.b, grado.get(c.b) + 1);
+      const pronti = capi.filter(s => !grado.get(s)); while (pronti.length) { const s = pronti.shift(); fila.push(s); for (const w of dopo.get(s) || []) { grado.set(w, grado.get(w) - 1); if (!grado.get(w)) pronti.push(w); } }
+      const posto = new Map(fila.map((s, i) => [s, i])); coppie.sort((c, d) => posto.get(c.a) - posto.get(d.a) || posto.get(c.b) - posto.get(d.b));
+      // fin dove può stare ognuna lasciando spazio alle altre; dove il corridoio è troppo pieno ci si stringe un po' tutti
+      const largheTutte = () => { for (const s of capi) { s.l2 = s.lo; s.h2 = s.hi; } for (const c of coppie) c.b.l2 = Math.max(c.b.l2, c.a.l2 + c.s); for (let i = coppie.length; i--;) { const c = coppie[i]; c.a.h2 = Math.min(c.a.h2, c.b.h2 - c.s); } return capi.filter(s => s.l2 > s.h2 + .01); };
+      for (let g = 0; g < 30; g++) { const male = new Set(largheTutte()); if (!male.size) break; for (const c of coppie) if ((male.has(c.a) || male.has(c.b)) && c.b.l2 - c.a.l2 < c.s + .01 + (c.b.l2 - c.b.h2 > 0 || c.a.l2 - c.a.h2 > 0 ? 1e9 : 0)) c.s *= .85; }
+      largheTutte(); for (const s of capi) { if (s.l2 > s.h2) s.l2 = s.h2 = lim((s.l2 + s.h2) / 2, s.lo, s.hi); s.x = lim(s.x, s.l2, s.h2); }
       for (let g = 0; g < 80; g++) {
         let mosso = false;
-        for (const [a, b, s] of coppie) {
+        for (const { a, b, s } of coppie) {
           const m = s - (b.x - a.x); if (m < .05) continue; mosso = true;
-          let da = Math.min(m / 2, a.x - a.lo), db = Math.min(m / 2, b.hi - b.x);
-          if (da < m / 2) db = Math.min(m - da, b.hi - b.x); else if (db < m / 2) da = Math.min(m - db, a.x - a.lo);
+          let da = Math.min(m / 2, a.x - a.l2), db = Math.min(m / 2, b.h2 - b.x);
+          if (da < m / 2) db = Math.min(m - da, b.h2 - b.x); else if (db < m / 2) da = Math.min(m - db, a.x - a.l2);
           a.x -= Math.max(0, da); b.x += Math.max(0, db);
         }
         if (!mosso) break;
       }
+      for (const { a, b, s } of coppie) b.x = lim(Math.max(b.x, a.x + s), b.lo, b.hi);
       const k = h ? 1 : 0; for (const s of seg) { const x = capo(s).x; s.w.pt[s.i][k] = x; s.w.pt[s.i + 1][k] = x; }
     }
-    // le scritte: accanto al tratto dove non coprono niente; se la freccia è corta vanno a capo
+    return scritte(nodi, archi, new Map(vie.map(w => [w.id, { punti: pulisci(w.pt) }])));
+  }
+
+  // Dove due linee dello stesso cavo si separano, partendo dallo strumento: lì va un pallino, così non si confonde con un incrocio.
+  function bivio(p, q) {
+    let c = p[0], i = 1, j = 1; if (Math.abs(c[0] - q[0][0]) + Math.abs(c[1] - q[0][1]) > 1) return null;
+    while (i < p.length && j < q.length) {
+      const a = p[i], b = q[j], la = Math.abs(a[0] - c[0]) + Math.abs(a[1] - c[1]), lb = Math.abs(b[0] - c[0]) + Math.abs(b[1] - c[1]); if (la < .6) { i++; continue; } if (lb < .6) { j++; continue; }
+      if (Math.abs((a[0] - c[0]) / la - (b[0] - c[0]) / lb) + Math.abs((a[1] - c[1]) / la - (b[1] - c[1]) / lb) > .1) return c === p[0] ? null : c;
+      if (la <= lb) { c = a; i++; } else { c = b; j++; }
+    }
+    return null;
+  }
+  // Le scritte accanto al tratto dove non coprono niente; se la freccia è corta vanno a capo.
+  function scritte(nodi, archi, disegno) {
+    const di = new Map(archi.map(a => [a.id, a])), R = nodi.map(cassa), vie = [...disegno].filter(([id]) => di.has(id)).map(([id, { punti }]) => ({ id, pt: punti }));
     const tratti = vie.flatMap(w => w.pt.slice(1).map((b, i) => { const a = w.pt[i]; return { id: w.id, i: i + 1, l: Math.min(a[0], b[0]), r: Math.max(a[0], b[0]), t: Math.min(a[1], b[1]), b: Math.max(a[1], b[1]) }; }));
     const messe = [], ris = new Map(), A = di, tocca = (p, q, m) => Math.max(0, Math.min(p.r, q.r + m) - Math.max(p.l, q.l - m)) * Math.max(0, Math.min(p.b, q.b + m) - Math.max(p.t, q.t - m));
     for (const w of vie) {
@@ -458,24 +613,27 @@ for (const l of porteDi(a)) if (porteDi(b).includes(l)) s = Math.min(s, (l.max -
             for (const f of forme.values()) for (const t of [.5, .35, .65, .2, .8]) for (const s of [1, -1]) for (const d of stacchi) {
               const x = a[0] + (b[0] - a[0]) * t, y = a[1] + (b[1] - a[1]) * t;
               const r = o ? { l: x - f.w / 2, r: x + f.w / 2, t: s > 0 ? y - 4 - d - f.h : y + 4 + d, b: s > 0 ? y - 4 - d : y + 4 + d + f.h } : { l: s > 0 ? x + 7 + d : x - 7 - d - f.w, r: s > 0 ? x + 7 + d + f.w : x - 7 - d, t: y - f.h / 2, b: y + f.h / 2 };
-              let c = Math.abs(t - .5) * 8 + (s > 0 ? 0 : 3) + (o ? 0 : 2) + (len < 16 ? 30 : 0) - Math.min(8, len / 40) - (i === w.pt.length - 1 ? 2 : 0) + (f.righe.length - 1) * 2.5 + d * .6;
+              let c = Math.abs(t - .5) * 8 + (s > 0 ? 0 : 3) + (o ? 0 : 2) + (len < 16 ? 30 : 0) - Math.min(8, len / 40) - (i === w.pt.length - 1 ? 2 : 0) + (f.righe.length - 1) * 2.5 + Math.max(0, f.righe.length - 4) * 7 + d * .6;
               if (rami.length > 1 && !rami.every(v => passa(v, x, y))) c += 16;   // meglio sul pezzo in comune: la scritta vale per tutti i rami
               c += o ? (f.w + 8 > len ? 24 + (f.w + 8 - len) * .3 : 0) : Math.max(0, f.h - len) * .4;
               for (const q of R) { const z = tocca(r, q, 2); if (z) c += 60 + z * .8; }
               for (const q of messe) { const z = tocca(r, q, 3); if (z) c += 40 + z * .8; }
-              for (const q of tratti) if (q.id !== w.id || q.i !== i) c += tocca(r, q, 2) * .35;
+              for (const q of tratti) if (q.id !== w.id || q.i !== i) { const z = tocca(r, q, 2); if (z) c += 26 + z * .2; }
               if (!best || c < best.c - 1e-6) best = { c, r, x: o ? x : s > 0 ? r.l : r.r, ancora: o ? 'middle' : s > 0 ? 'start' : 'end', righe: f.righe };
             }
           }
         };
-        cerca([0]); if (best.c > 50) cerca([14, 28, 44, 62, 84]);   // troppo stretto lì accanto: un po' più in là
+        cerca([0]); if (best.c > 24) cerca([14, 28, 44, 62, 84]);   // troppo stretto lì accanto: un po' più in là
         messe.push(best.r); e = { x: best.x, y: best.r.t + 10.5, ancora: best.ancora, righe: best.righe, r: best.r };
       }
-      ris.set(w.id, { punti: pulisci(w.pt), etichetta: e });
+      ris.set(w.id, { punti: w.pt, etichetta: e, bivi: [] });
     }
+    const cavi = new Map(), visti = new Set(); for (const w of vie) { const c = cavo(di.get(w.id)); if (c[0] === 'c') { if (!cavi.has(c)) cavi.set(c, []); cavi.get(c).push({ id: w.id, p: [...w.pt].reverse() }); } }
+    for (const [c, l] of cavi) for (let i = 0; i < l.length; i++) for (let j = i + 1; j < l.length; j++) { const b = bivio(l[i].p, l[j].p), k = b && c + Math.round(b[0]) + ' ' + Math.round(b[1]); if (b && !visti.has(k)) { visti.add(k); ris.get(l[j].id).bivi.push(b); } }
     return ris;
   }
 
-  const api = { disponi, traccia, RIGA };
-  if (typeof module !== 'undefined' && module.exports) module.exports = api; else window.Ordine = api;
+  const api = { disponi, traccia, scritte, cavo, RIGA };
+  if (typeof module !== 'undefined' && module.exports) module.exports = api; else if (typeof window !== 'undefined') window.Ordine = api;
+  else self.onmessage = e => { const { n, nodi, archi } = e.data; self.postMessage({ n, vie: [...traccia(nodi, archi)] }); };      // dietro le quinte, per non bloccare lo schermo mentre cerca il disegno più pulito
 })();

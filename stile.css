@@ -110,6 +110,7 @@ button:disabled { opacity: .45; cursor: default; }
   font: italic 500 11.5px var(--ui); fill: var(--accento); pointer-events: none;
   paint-order: stroke; stroke: var(--tela); stroke-width: 4.5px; stroke-linejoin: round;
 }
+.dietro { fill: var(--tela); fill-opacity: .86; pointer-events: none; }
 
 .legenda {
   position: absolute; top: 8px; left: 8px; z-index: 3; pointer-events: none; max-width: calc(100% - 16px);

@@ -537,7 +537,48 @@ function rimettiInOrdine() {
   toccato = false; cambiatoModo();
 }
 
-let vie = new Map(), chiaveVie = '', ultimeVie = 0, quantoVie = 0;
+/* Le linee si tracciano in due tempi: subito un disegno veloce, che muove solo quelle dei blocchi spostati; poi, dietro le quinte,
+   ordine.js cerca il disegno più pulito e lo si mette al suo posto. L'ultimo resta sul dispositivo: riaprendo si vede subito quello buono. */
+const DISEGNO = 'schemi.vie.1';                          // si alza se cambia il modo di tracciare
+let vie = new Map(), chiaveVie = '', ultimeVie = 0, quantoVie = 0, prima = { nodi: new Map(), archi: new Map() }, pulite, chiesta = '', daFare = null, occupato = false, cantiere, tPulite = 0;
+const trascinando = () => !!gesto && gesto.tipo === 'nodo' && gesto.mosso;
+function calcolaVie(nodi, pezzi, k) {
+  const t = performance.now(), ora = { nodi: new Map(nodi.map(n => [n.id, JSON.stringify(n)])), archi: new Map(pezzi.map(a => [a.id, [a.tipo, a.da, a.a, a.livello || '', a.fascio || ''].join(' ')])) };
+  if (pulite === undefined) { pulite = null; try { const p = JSON.parse(localStorage.getItem(DISEGNO)); if (p && typeof p.k === 'string' && Array.isArray(p.vie)) pulite = { k: p.k, vie: new Map(p.vie) }; } catch (e) {} }
+  let ferme = 0;
+  if (pulite && pulite.k === k) { vie = pulite.vie; ferme = pezzi.length; }
+  else {
+    const ferma = a => vie.has(a.id) && prima.archi.get(a.id) === ora.archi.get(a.id) && [a.da, a.a].every(n => prima.nodi.get(n) === ora.nodi.get(n)), stanno = new Set(pezzi.filter(ferma).map(a => a.id)); ferme = stanno.size;
+    const nuove = ferme === pezzi.length ? vie : Ordine.traccia(nodi, pezzi, true);
+    vie = Ordine.scritte(nodi, pezzi, new Map(pezzi.filter(a => nuove.has(a.id)).map(a => [a.id, (stanno.has(a.id) ? vie : nuove).get(a.id)])));
+  }
+  const soloScritte = ferme === pezzi.length && prima.archi.size === pezzi.length;
+  chiaveVie = k; prima = ora; ultimeVie = performance.now(); quantoVie = ultimeVie - t;
+  return soloScritte;
+}
+function chiediPulite(k, nodi, pezzi, soloScritte) {     // mentre si scrive su una freccia si aspetta che le dita si fermino
+  if (chiesta === k) return;
+  chiesta = k; clearTimeout(tPulite); daFare = null;
+  tPulite = setTimeout(() => { daFare = { k, nodi, archi: pezzi.map(({ id, tipo, da, a, etichetta, livello, fascio }) => ({ id, tipo, da, a, etichetta, livello, fascio })) }; pulisciVie(); }, soloScritte ? 700 : 0);
+}
+function pulisciVie() {
+  if (occupato || !daFare) return;
+  const o = daFare; daFare = null; occupato = true;
+  const fine = v => {
+    occupato = false;
+    if (o.k === chiaveVie) {
+      pulite = { k: o.k, vie: new Map(v) }; vie = pulite.vie; try { localStorage.setItem(DISEGNO, JSON.stringify({ k: o.k, vie: v })); } catch (e) {}
+      disegnaArchi(); if (!toccato && !S.sel) centra();
+    } else if (chiesta === o.k) chiesta = '';
+    pulisciVie();
+  };
+  if (cantiere === undefined) try { cantiere = new Worker(document.querySelector('script[src^="ordine.js"]').src); } catch (e) { cantiere = null; }
+  const qui = () => setTimeout(() => fine([...Ordine.traccia(o.nodi, o.archi)]), 30);      // se il dispositivo non lo permette si fa qui
+  if (!cantiere) return qui();
+  cantiere.onmessage = e => fine(e.data.vie);
+  cantiere.onerror = () => { cantiere.terminate(); cantiere = null; qui(); };
+  cantiere.postMessage({ nodi: o.nodi, archi: o.archi });
+}
 function chiediArchi() {                                 // mentre si trascina si ridisegna quando il dispositivo ce la fa
   if (quadro) return;
   const manca = ultimeVie + Math.min(250, quantoVie * 3) - performance.now();
@@ -552,11 +593,12 @@ function tracciato(p) {
   }
   const u = p[p.length - 1]; return d + 'L' + r1(u[0]) + ' ' + r1(u[1]);
 }
-function disegnaArchi() {
+function disegnaArchi(lasciato) {
   cancelAnimationFrame(quadro); quadro = 0;
   const fr = document.createDocumentFragment(), scr = document.createDocumentFragment(), tutti = [...S.archi.values()].filter(a => S.nodi.has(a.da) && arrivi(a).length).sort((a, b) => (a.id < b.id ? -1 : 1)), nodi = perOrdine(), pezzi = tutti.flatMap(rami);
-  const k = JSON.stringify([nodi, pezzi.map(a => [a.id, a.tipo, a.da, a.a, a.etichetta])]);
-  if (k !== chiaveVie) { const t = performance.now(); chiaveVie = k; vie = Ordine.traccia(nodi, pezzi); ultimeVie = performance.now(); quantoVie = ultimeVie - t; }
+  const k = JSON.stringify([nodi, pezzi.map(a => [a.id, a.tipo, a.da, a.a, a.etichetta, a.livello || ''])]);
+  const soloScritte = k !== chiaveVie && calcolaVie(nodi, pezzi, k);
+  if ((!pulite || pulite.k !== k) && pezzi.length && (lasciato === true || !trascinando())) chiediPulite(k, nodi, pezzi, soloScritte);
   for (const a of tutti) {
     const istr = a.tipo === 'istruzioni', scelto = !!S.sel && S.sel.tipo === 'arco' && S.sel.id === a.id;
     const g = svg('g', { class: 'arco ' + (istr ? 'istruzioni' : a.livello) + (scelto ? ' scelto' : ''), 'data-arco': a.id });
@@ -564,15 +606,18 @@ function disegnaArchi() {
       const via = vie.get(ramo.id); if (!via || via.punti.length < 2) continue;
       const p = via.punti, q = p[p.length - 1], z = p[p.length - 2], L = Math.hypot(q[0] - z[0], q[1] - z[1]) || 1, ux = (q[0] - z[0]) / L, uy = (q[1] - z[1]) / L;
       const corta = istr ? [...p.slice(0, -1), [q[0] - ux * Math.min(8, L * .6), q[1] - uy * Math.min(8, L * .6)]] : p;
-      g.append(svg('path', { class: 'colpo', d: tracciato(p) }), svg('path', { class: 'linea', d: tracciato(corta) }));
+      g.append(svg('path', { class: 'colpo', d: tracciato(p) }), svg('path', { class: 'linea', d: tracciato(istr ? corta : [...p].reverse()) }));
       if (istr) {
         const bx = q[0] - ux * 11.5, by = q[1] - uy * 11.5;
         g.append(svg('path', { class: 'punta', d: 'M' + r1(q[0]) + ' ' + r1(q[1]) + 'L' + r1(bx - uy * 5) + ' ' + r1(by + ux * 5) + 'L' + r1(bx + uy * 5) + ' ' + r1(by - ux * 5) + 'Z' }));
-      } else g.append(svg('circle', { class: 'capo', cx: r1(q[0]), cy: r1(q[1]), r: 3.8 }));
+      } else {
+        g.append(svg('circle', { class: 'capo', cx: r1(q[0]), cy: r1(q[1]), r: 3.8 }));
+        for (const [x, y] of via.bivi || []) g.append(svg('circle', { class: 'capo', cx: r1(x), cy: r1(y), r: 3.1 }));      // qui il cavo si divide: senza pallino è solo un incrocio
+      }
       if (via.etichetta) {
         const e = via.etichetta, t = svg('text', { class: 'etichetta' + (scelto ? ' scelta' : ''), 'text-anchor': e.ancora, 'data-di': a.id });
         e.righe.forEach((r, i) => { const s = svg('tspan', { x: r1(e.x), y: r1(e.y + i * Ordine.RIGA) }); s.textContent = r; t.append(s); });
-        scr.append(t);
+        scr.append(svg('rect', { class: 'dietro', x: r1(e.r.l), y: r1(e.r.t), width: r1(e.r.r - e.r.l), height: r1(e.r.b - e.r.t), rx: 3 }), t);
       }
     }
     fr.append(g);
@@ -585,14 +630,15 @@ function rimisura() { for (const [id, e] of elNodi) dim.set(id, misura(e)); rior
 const punt = new Map();
 function arcoVicino(cx, cy, entro) {
   const r = piano.getBoundingClientRect(), v = S.vista, x = (cx - r.left - v.x) / v.k, y = (cy - r.top - v.y) / v.k;
-  let meglio = null, d = entro ? entro / v.k : Math.max(13, 17 / v.k);
+  let meglio = null, d = entro ? entro / v.k : Math.max(13, 17 / v.k); const quanto = [];
   for (const [ramo, via] of vie) {
     const id = ramo.split('~')[0]; if (!S.archi.has(id)) continue;
     let m = Infinity; const p = via.punti, q = via.etichetta && via.etichetta.r;
     for (let i = 1; i < p.length; i++) m = Math.min(m, Math.hypot(x - lim(x, Math.min(p[i - 1][0], p[i][0]), Math.max(p[i - 1][0], p[i][0])), y - lim(y, Math.min(p[i - 1][1], p[i][1]), Math.max(p[i - 1][1], p[i][1]))));
     if (q && x > q.l - 3 && x < q.r + 3 && y > q.t - 3 && y < q.b + 3) m = Math.min(m, 2.5);
-    if (m < d) { d = m; meglio = id; }
+    if (m < d + 1) quanto.push([id, m]); if (m < d) { d = m; meglio = id; }
   }
+  const a = S.archi.get(meglio); arcoVicino.cavo = a && a.tipo === 'accesso' && quanto.filter(([id, m]) => m < d + .7 && Ordine.cavo(S.archi.get(id)) === Ordine.cavo(a)).length > 1 ? a.a : null;      // dove passano insieme le linee di più agenti
   return meglio;
 }
 let gesto = null;
@@ -613,7 +659,7 @@ piano.addEventListener('pointerdown', e => {
   if (en && en === e.target && en.dataset.tipo === 'strumento' && arcoVicino(e.clientX, e.clientY, 14)) en = null;   // di fianco all'icona il riquadro è vuoto: lì sotto passa la linea
   const n = en && S.nodi.get(en.dataset.id);
   gesto = n ? { tipo: 'nodo', id: n.id, sx: e.clientX, sy: e.clientY, x0: n.x, y0: n.y, mosso: false }
-    : { tipo: 'fondo', arco: arcoVicino(e.clientX, e.clientY), sx: e.clientX, sy: e.clientY, v0: { ...S.vista }, mosso: false };
+    : { tipo: 'fondo', arco: arcoVicino(e.clientX, e.clientY), cavo: arcoVicino.cavo, sx: e.clientX, sy: e.clientY, v0: { ...S.vista }, mosso: false };
 });
 piano.addEventListener('pointermove', e => {
   const p = punt.get(e.pointerId); if (!p || !gesto) return;
@@ -644,7 +690,7 @@ function fineGesto(e) {
   if (punt.size) return;
   gesto = null;
   if (g.tipo === 'nodo') { if (g.mosso) fineTrascina(g); else if (e.type === 'pointerup') toccaNodo(g.id); }
-  else if (g.tipo === 'fondo' && !g.mosso && e.type === 'pointerup') { if (g.arco && S.archi.has(g.arco) && !(S.collega && S.collega.da)) { finisciCollega(); seleziona({ tipo: 'arco', id: g.arco }); } else toccaFondo(); }
+  else if (g.tipo === 'fondo' && !g.mosso && e.type === 'pointerup') { if (g.arco && S.archi.has(g.arco) && !(S.collega && S.collega.da)) { finisciCollega(); seleziona(g.cavo ? { tipo: 'nodo', id: g.cavo } : { tipo: 'arco', id: g.arco }); if (g.cavo && liste.utenti) liste.utenti.closest('section').scrollIntoView({ block: 'start' }); } else toccaFondo(); }
 }
 piano.addEventListener('pointerup', fineGesto);
 piano.addEventListener('pointercancel', fineGesto);
@@ -675,7 +721,7 @@ function fineTrascina(g) {
     ritoccaInsieme([['schemi/' + S.sid, { auto: false }], ...[...S.nodi.values()].map(o => [pNodo(o.id), { x: o.x, y: o.y }])]);
     avviso('Ora i blocchi restano dove li metti tu. «Ordina» rimette tutto in ordine.');
   } else ritocca(pNodo(n.id), { x: n.x, y: n.y }, 0);
-  disegnaArchi();
+  disegnaArchi(true);
 }
 function toccaNodo(id) {
   if (!S.nodi.has(id)) return;
