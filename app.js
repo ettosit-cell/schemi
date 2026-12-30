@@ -96,7 +96,8 @@ function nNodo(id, d) {
 }
 function nArco(id, d) {
   d = d || {};
-  return { id, tipo: d.tipo === 'accesso' ? 'accesso' : 'istruzioni', da: testo(d.da), a: testo(d.a), etichetta: testo(d.etichetta).slice(0, 200), nota: testo(d.nota), livello: d.livello === 'modifica' ? 'modifica' : 'vede' };
+  const anche = d.tipo !== 'accesso' && Array.isArray(d.anche) ? [...new Set(d.anche)].filter(x => typeof x === 'string' && x && x !== d.a && x !== d.da).slice(0, 20) : [];   // gli altri a cui arriva la stessa freccia
+  return { id, anche, tipo: d.tipo === 'accesso' ? 'accesso' : 'istruzioni', da: testo(d.da), a: testo(d.a), etichetta: testo(d.etichetta).slice(0, 200), nota: testo(d.nota), livello: d.livello === 'modifica' ? 'modifica' : 'vede' };
 }
 function corpoNodo(n) {
   const b = { tipo: n.tipo, nome: n.nome, x: n.x, y: n.y };
@@ -105,7 +106,9 @@ function corpoNodo(n) {
   else { b.icona = n.icona; b.colore = n.colore; b.nota = n.nota; }
   return b;
 }
-const corpoArco = a => a.tipo === 'accesso' ? { tipo: 'accesso', da: a.da, a: a.a, livello: a.livello, nota: a.nota } : { tipo: 'istruzioni', da: a.da, a: a.a, etichetta: a.etichetta };
+const corpoArco = a => a.tipo === 'accesso' ? { tipo: 'accesso', da: a.da, a: a.a, livello: a.livello, nota: a.nota } : { tipo: 'istruzioni', da: a.da, a: a.a, etichetta: a.etichetta, ...(a.anche.length ? { anche: a.anche } : {}) };
+const arrivi = a => [a.a, ...a.anche].filter(id => S.nodi.has(id));                    // a chi arriva davvero, adesso
+const rami = a => a.anche.length ? arrivi(a).map((id, i) => ({ id: a.id + (i ? '~' + id : ''), tipo: a.tipo, da: a.da, a: id, etichetta: a.etichetta, fascio: a.id })) : [a];   // come la vede ordine.js: un ramo per ogni arrivo
 const nomeDi = n => n ? (n.nome.trim() || SENZA[n.tipo]) : '?';
 const perNome = (a, b) => nomeDi(a).localeCompare(nomeDi(b), 'it');
 const pNodo = id => 'schemi/' + S.sid + '/nodi/' + id;
@@ -180,7 +183,7 @@ const sopra = new Map();    // percorso -> com'è adesso qui, finché la scrittu
 const fatte = [], rifare = [];
 let aperta = null, annullando = false;
 const ultimo = path => { const d = sopra.has(path) ? sopra.get(path) : db.vedi(path); return d ? { ...d } : null; };
-const valore = (d, k) => d && d[k] !== undefined ? d[k] : k === 'auto' ? true : '';
+const valore = (d, k) => d && d[k] !== undefined ? d[k] : k === 'auto' ? true : k === 'anche' ? [] : '';
 const uguali = (a, b) => JSON.stringify(a) === JSON.stringify(b);
 function ritocco(path, patch) {
   const ora = ultimo(path) || {}, prima = {};
@@ -212,6 +215,7 @@ function racconta(e) {
   if (k.includes('auto')) return 'ordine automatico';
   if (k.includes('livello')) return 'tipo di accesso';
   if (k.includes('da')) return 'direzione della freccia';
+  if (k.includes('anche')) return 'arrivi della freccia';
   if (k.includes('icona') || k.includes('colore')) return chi('aspetto di');
   return k.includes('nome') ? 'nome' : 'testo';
 }
@@ -441,7 +445,7 @@ function caratteristiche(n) {
   let acc = false, da = false, ric = false;
   for (const a of S.archi.values()) {
     if (a.tipo === 'accesso') { if (a.da === n.id && S.nodi.has(a.a)) acc = true; }
-    else { if (a.da === n.id && S.nodi.has(a.a)) da = true; if (a.a === n.id && S.nodi.has(a.da)) ric = true; }
+    else { const l = arrivi(a); if (a.da === n.id && l.length) da = true; if (l.includes(n.id) && S.nodi.has(a.da)) ric = true; }
   }
   return [!!n.istruzioni.trim(), !!n.compito.trim(), acc, da, ric];
 }
@@ -486,7 +490,7 @@ function inOrdine() { const s = S.schemi.get(S.sid); return !!s && s.auto; }
 function riordina(anima) {
   clearTimeout(tOrdine);
   if (!inOrdine() || !S.nodi.size || (gesto && gesto.tipo === 'nodo' && gesto.mosso)) return disegnaArchi();
-  const nodi = perOrdine(), archi = [...S.archi.values()], k = JSON.stringify([nodi.map(n => [n.id, n.tipo, n.w, n.h]), archi.map(a => [a.id, a.tipo, a.da, a.a, a.etichetta.trim()]).sort()]);
+  const nodi = perOrdine(), archi = [...S.archi.values()].flatMap(rami), k = JSON.stringify([nodi.map(n => [n.id, n.tipo, n.w, n.h]), archi.map(a => [a.id, a.tipo, a.da, a.a, a.etichetta.trim()]).sort()]);
   if (k !== chiaveOrdine) { chiaveOrdine = k; posti = Ordine.disponi(nodi, archi); }
   let mosso = false;
   for (const n of S.nodi.values()) { const p = posti.get(n.id); if (p && (p.x !== n.x || p.y !== n.y)) { n.x = p.x; n.y = p.y; mosso = true; } }
@@ -535,25 +539,27 @@ function tracciato(p) {
 }
 function disegnaArchi() {
   cancelAnimationFrame(quadro); quadro = 0;
-  const fr = document.createDocumentFragment(), scr = document.createDocumentFragment(), tutti = [...S.archi.values()].filter(a => S.nodi.has(a.da) && S.nodi.has(a.a)).sort((a, b) => (a.id < b.id ? -1 : 1)), nodi = perOrdine();
-  const k = JSON.stringify([nodi, tutti.map(a => [a.id, a.tipo, a.da, a.a, a.etichetta])]);
-  if (k !== chiaveVie) { const t = performance.now(); chiaveVie = k; vie = Ordine.traccia(nodi, tutti); ultimeVie = performance.now(); quantoVie = ultimeVie - t; }
+  const fr = document.createDocumentFragment(), scr = document.createDocumentFragment(), tutti = [...S.archi.values()].filter(a => S.nodi.has(a.da) && arrivi(a).length).sort((a, b) => (a.id < b.id ? -1 : 1)), nodi = perOrdine(), pezzi = tutti.flatMap(rami);
+  const k = JSON.stringify([nodi, pezzi.map(a => [a.id, a.tipo, a.da, a.a, a.etichetta])]);
+  if (k !== chiaveVie) { const t = performance.now(); chiaveVie = k; vie = Ordine.traccia(nodi, pezzi); ultimeVie = performance.now(); quantoVie = ultimeVie - t; }
   for (const a of tutti) {
-    const via = vie.get(a.id); if (!via || via.punti.length < 2) continue;
-    const p = via.punti, q = p[p.length - 1], z = p[p.length - 2], L = Math.hypot(q[0] - z[0], q[1] - z[1]) || 1, ux = (q[0] - z[0]) / L, uy = (q[1] - z[1]) / L;
-    const istr = a.tipo === 'istruzioni', scelto = S.sel && S.sel.tipo === 'arco' && S.sel.id === a.id;
+    const istr = a.tipo === 'istruzioni', scelto = !!S.sel && S.sel.tipo === 'arco' && S.sel.id === a.id;
     const g = svg('g', { class: 'arco ' + (istr ? 'istruzioni' : a.livello) + (scelto ? ' scelto' : ''), 'data-arco': a.id });
-    const corta = istr ? [...p.slice(0, -1), [q[0] - ux * Math.min(8, L * .6), q[1] - uy * Math.min(8, L * .6)]] : p;
-    g.append(svg('path', { class: 'colpo', d: tracciato(p) }), svg('path', { class: 'linea', d: tracciato(corta) }));
-    if (istr) {
-      const bx = q[0] - ux * 11.5, by = q[1] - uy * 11.5;
-      g.append(svg('path', { class: 'punta', d: 'M' + r1(q[0]) + ' ' + r1(q[1]) + 'L' + r1(bx - uy * 5) + ' ' + r1(by + ux * 5) + 'L' + r1(bx + uy * 5) + ' ' + r1(by - ux * 5) + 'Z' }));
+    for (const ramo of rami(a)) {
+      const via = vie.get(ramo.id); if (!via || via.punti.length < 2) continue;
+      const p = via.punti, q = p[p.length - 1], z = p[p.length - 2], L = Math.hypot(q[0] - z[0], q[1] - z[1]) || 1, ux = (q[0] - z[0]) / L, uy = (q[1] - z[1]) / L;
+      const corta = istr ? [...p.slice(0, -1), [q[0] - ux * Math.min(8, L * .6), q[1] - uy * Math.min(8, L * .6)]] : p;
+      g.append(svg('path', { class: 'colpo', d: tracciato(p) }), svg('path', { class: 'linea', d: tracciato(corta) }));
+      if (istr) {
+        const bx = q[0] - ux * 11.5, by = q[1] - uy * 11.5;
+        g.append(svg('path', { class: 'punta', d: 'M' + r1(q[0]) + ' ' + r1(q[1]) + 'L' + r1(bx - uy * 5) + ' ' + r1(by + ux * 5) + 'L' + r1(bx + uy * 5) + ' ' + r1(by - ux * 5) + 'Z' }));
+      } else g.append(svg('circle', { class: 'capo', cx: r1(q[0]), cy: r1(q[1]), r: 3.8 }));
       if (via.etichetta) {
-        const q = via.etichetta, t = svg('text', { class: 'etichetta' + (scelto ? ' scelta' : ''), 'text-anchor': q.ancora, 'data-di': a.id });
-        q.righe.forEach((r, i) => { const s = svg('tspan', { x: r1(q.x), y: r1(q.y + i * Ordine.RIGA) }); s.textContent = r; t.append(s); });
+        const e = via.etichetta, t = svg('text', { class: 'etichetta' + (scelto ? ' scelta' : ''), 'text-anchor': e.ancora, 'data-di': a.id });
+        e.righe.forEach((r, i) => { const s = svg('tspan', { x: r1(e.x), y: r1(e.y + i * Ordine.RIGA) }); s.textContent = r; t.append(s); });
         scr.append(t);
       }
-    } else g.append(svg('circle', { class: 'capo', cx: r1(q[0]), cy: r1(q[1]), r: 3.8 }));
+    }
     fr.append(g);
   }
   gLinee.replaceChildren(fr); gScritte.replaceChildren(scr);
@@ -565,8 +571,8 @@ const punt = new Map();
 function arcoVicino(cx, cy, entro) {
   const r = piano.getBoundingClientRect(), v = S.vista, x = (cx - r.left - v.x) / v.k, y = (cy - r.top - v.y) / v.k;
   let meglio = null, d = entro ? entro / v.k : Math.max(13, 17 / v.k);
-  for (const [id, via] of vie) {
-    if (!S.archi.has(id)) continue;
+  for (const [ramo, via] of vie) {
+    const id = ramo.split('~')[0]; if (!S.archi.has(id)) continue;
     let m = Infinity; const p = via.punti, q = via.etichetta && via.etichetta.r;
     for (let i = 1; i < p.length; i++) m = Math.min(m, Math.hypot(x - lim(x, Math.min(p[i - 1][0], p[i][0]), Math.max(p[i - 1][0], p[i][0])), y - lim(y, Math.min(p[i - 1][1], p[i][1]), Math.max(p[i - 1][1], p[i][1]))));
     if (q && x > q.l - 3 && x < q.r + 3 && y > q.t - 3 && y < q.b + 3) m = Math.min(m, 2.5);
@@ -656,6 +662,7 @@ function fineTrascina(g) {
 }
 function toccaNodo(id) {
   if (!S.nodi.has(id)) return;
+  if (S.scelta && S.scelta.cosa === 'anche') { if (aggiungiArrivo(S.scelta.arco, id)) { S.scelta = null; disegnaScheda(); } return; }
   if (S.collega) {
     if (!S.collega.da) S.collega.da = id;
     else if (S.collega.da === id) S.collega.da = null;
@@ -694,7 +701,7 @@ function collegaNodi(idA, idB) {
   return true;
 }
 function creaArco(tipo, da, a) {
-  if ([...S.archi.values()].some(o => o.tipo === tipo && o.da === da && o.a === a)) { avviso('Sono già collegati così.'); return null; }
+  if ([...S.archi.values()].some(o => o.tipo === tipo && o.da === da && arrivi(o).includes(a))) { avviso('Sono già collegati così.'); return null; }
   const arco = nArco(nuovoId(), { tipo, da, a });
   S.archi.set(arco.id, arco); scrivi(pArco(arco.id), corpoArco(arco), true); if (!inOrdine()) toccato = true;
   riordina(true); pallini(); rivedi();
@@ -705,15 +712,32 @@ function eliminaArco(id) {
   togli(pArco(id)); riordina(true); pallini(); rivedi();
   if (S.sel && S.sel.tipo === 'arco' && S.sel.id === id) seleziona(null); else aggiornaScheda();
 }
+function aggiungiArrivo(id, nodo) {                      // la stessa freccia arriva anche a un altro
+  const a = S.archi.get(id), n = S.nodi.get(nodo); if (!a || !n) return false;
+  if (n.tipo === 'strumento') { avviso('Questa freccia porta istruzioni: può arrivare solo ad agenti o persone.'); return false; }
+  if (nodo === a.da) { avviso('Parte già da ' + nomeDi(n) + '.'); return false; }
+  if (arrivi(a).includes(nodo)) { avviso('Arriva già a ' + nomeDi(n) + '.'); return false; }
+  arriviNuovi(a, [...arrivi(a), nodo]); avviso('Ora la freccia arriva anche a ' + nomeDi(n) + '.');
+  return true;
+}
+function togliArrivo(id, nodo) {
+  const a = S.archi.get(id); if (!a) return;
+  const l = arrivi(a).filter(x => x !== nodo); if (!l.length) return eliminaArco(id);
+  arriviNuovi(a, l); aggiornaScheda();
+}
+function arriviNuovi(a, l) {
+  a.a = l[0]; a.anche = l.slice(1); if (!inOrdine()) toccato = true;
+  ritocca(pArco(a.id), { a: a.a, anche: a.anche }, 0); riordina(true); pallini(); rivedi();
+}
 function cambiaLivello(id, liv) {
   const a = S.archi.get(id); if (!a || a.livello === liv) return;
   a.livello = liv; ritocca(pArco(id), { livello: liv }, 0); disegnaArchi(); aggiornaScheda();
 }
 function inverti(id) {
-  const a = S.archi.get(id); if (!a) return;
-  if ([...S.archi.values()].some(o => o.tipo === 'istruzioni' && o.da === a.a && o.a === a.da)) return avviso('C\'è già un collegamento nell\'altra direzione.');
-  [a.da, a.a] = [a.a, a.da];
-  ritocca(pArco(id), { da: a.da, a: a.a }, 0); riordina(true); pallini(); disegnaScheda(); rivedi();
+  const a = S.archi.get(id); if (!a || arrivi(a).length !== 1) return;
+  if ([...S.archi.values()].some(o => o.tipo === 'istruzioni' && o.da === a.a && arrivi(o).includes(a.da))) return avviso('C\'è già un collegamento nell\'altra direzione.');
+  [a.da, a.a, a.anche] = [arrivi(a)[0], a.da, []];
+  ritocca(pArco(id), { da: a.da, a: a.a, anche: [] }, 0); riordina(true); pallini(); disegnaScheda(); rivedi();
 }
 
 /* ---------- blocchi ---------- */
@@ -739,7 +763,11 @@ function aggiungi(tipo) {
   if (campi.nome) campi.nome.focus({ preventScroll: true });
 }
 function eliminaNodo(id) {
-  for (const a of [...S.archi.values()]) if (a.da === id || a.a === id) { S.archi.delete(a.id); togli(pArco(a.id)); }
+  for (const a of [...S.archi.values()]) {
+    const l = arrivi(a).filter(x => x !== id);
+    if (a.da === id || (arrivi(a).includes(id) && !l.length)) { S.archi.delete(a.id); togli(pArco(a.id)); }
+    else if (arrivi(a).includes(id)) { a.a = l[0]; a.anche = l.slice(1); ritocca(pArco(a.id), { a: a.a, anche: a.anche }, 0); }   // agli altri continua ad arrivare
+  }
   S.nodi.delete(id); togli(pNodo(id)); disegnaNodo(id);
   seleziona(null); riordina(true); pallini(); vuoto(); rivedi();
 }
@@ -762,8 +790,8 @@ function disegnaScheda() {
   let pezzi;
   if (S.sel.tipo === 'arco') {
     const a = S.archi.get(S.sel.id);
-    if (!a || !S.nodi.has(a.da) || !S.nodi.has(a.a)) return seleziona(null);
-    pezzi = schedaArco(a);
+    if (!a || !S.nodi.has(a.da) || !arrivi(a).length) return seleziona(null);
+    pezzi = S.scelta && S.scelta.cosa === 'anche' && S.archi.has(S.scelta.arco) ? schedaAnche(S.archi.get(S.scelta.arco)) : schedaArco(a);
   } else {
     const n = S.nodi.get(S.sel.id);
     if (!n) return seleziona(null);
@@ -778,7 +806,7 @@ function aggiornaScheda() {
   const attivo = document.activeElement, scrivendo = scheda.contains(attivo) && /^(INPUT|TEXTAREA)$/.test(attivo.tagName);
   if (S.sel.tipo === 'arco') {
     const a = S.archi.get(S.sel.id);
-    if (!a || !S.nodi.has(a.da) || !S.nodi.has(a.a)) return seleziona(null);
+    if (!a || !S.nodi.has(a.da) || !arrivi(a).length) return seleziona(null);
     if (!scrivendo) disegnaScheda();
     return;
   }
@@ -850,15 +878,15 @@ function segmento(a, grande) {
   return el('div', { class: 'seg' + (grande ? ' grande' : ''), role: 'group', 'aria-label': 'Tipo di accesso' }, b('vede', grande ? 'Può solo vedere' : 'Vede'), b('modifica', grande ? 'Può anche modificare' : 'Modifica'));
 }
 function bNome(altro) { return el('button', { class: 'riga-nome', type: 'button', text: nomeDi(altro), onclick: () => seleziona({ tipo: 'nodo', id: altro.id }) }); }
-function bTogli(a, altro) { return el('button', { class: 'x', type: 'button', 'aria-label': 'Togli il collegamento con ' + nomeDi(altro), text: '×', onclick: () => eliminaArco(a.id) }); }
+function bTogli(a, altro, arrivo) { return el('button', { class: 'x', type: 'button', 'aria-label': 'Togli il collegamento con ' + nomeDi(altro), text: '×', onclick: () => arrivo ? togliArrivo(a.id, arrivo) : eliminaArco(a.id) }); }
 function rigaAccesso(a, altro) {
   const nota = a.nota.trim();
   return el('div', { class: 'riga accesso' }, altro.tipo === 'strumento' ? tessera(altro, true) : null, bNome(altro), segmento(a), bTogli(a, altro),
     el('button', { class: 'riga-uso' + (nota ? ' scritta' : ''), type: 'button', text: nota || 'Scrivi che cosa ci fa', onclick: () => seleziona({ tipo: 'arco', id: a.id }) }));
 }
-function rigaIstruzioni(a, altro) {
+function rigaIstruzioni(a, altro, arrivo) {
   return el('div', { class: 'riga' }, bNome(altro),
-    el('button', { class: 'riga-nota', type: 'button', text: a.etichetta.trim() || 'aggiungi una nota', onclick: () => seleziona({ tipo: 'arco', id: a.id }) }), bTogli(a, altro));
+    el('button', { class: 'riga-nota', type: 'button', text: a.etichetta.trim() || 'aggiungi una nota', onclick: () => seleziona({ tipo: 'arco', id: a.id }) }), bTogli(a, altro, arrivo));
 }
 function riempi(cont, righe, niente, invito, cosa) {
   cont.replaceChildren(...(righe.length ? righe : [el('p', { class: 'niente', text: niente })]),
@@ -868,8 +896,8 @@ function riempiListe(n) {
   const archi = [...S.archi.values()], altro = (a, k) => S.nodi.get(a[k]);
   const ordina = (lista, k) => lista.filter(a => altro(a, k)).sort((p, q) => perNome(altro(p, k), altro(q, k)));
   if (liste.accessi) riempi(liste.accessi, ordina(archi.filter(a => a.tipo === 'accesso' && a.da === n.id), 'a').map(a => rigaAccesso(a, altro(a, 'a'))), 'Ancora nessun accesso.', 'Aggiungi un accesso', 'accesso');
-  if (liste.da) riempi(liste.da, ordina(archi.filter(a => a.tipo === 'istruzioni' && a.da === n.id), 'a').map(a => rigaIstruzioni(a, altro(a, 'a'))), 'Per ora a nessuno.', 'Aggiungi a chi le dà', 'da');
-  if (liste.riceve) riempi(liste.riceve, ordina(archi.filter(a => a.tipo === 'istruzioni' && a.a === n.id), 'da').map(a => rigaIstruzioni(a, altro(a, 'da'))), 'Per ora da nessuno.', 'Aggiungi da chi le riceve', 'riceve');
+  if (liste.da) riempi(liste.da, archi.filter(a => a.tipo === 'istruzioni' && a.da === n.id).flatMap(a => arrivi(a).map(id => [a, S.nodi.get(id)])).sort((p, q) => perNome(p[1], q[1])).map(([a, o]) => rigaIstruzioni(a, o, o.id)), 'Per ora a nessuno.', 'Aggiungi a chi le dà', 'da');
+  if (liste.riceve) riempi(liste.riceve, ordina(archi.filter(a => a.tipo === 'istruzioni' && arrivi(a).includes(n.id)), 'da').map(a => rigaIstruzioni(a, altro(a, 'da'), n.id)), 'Per ora da nessuno.', 'Aggiungi da chi le riceve', 'riceve');
   if (liste.utenti) riempi(liste.utenti, ordina(archi.filter(a => a.tipo === 'accesso' && a.a === n.id), 'da').map(a => rigaAccesso(a, altro(a, 'da'))), 'Per ora non lo usa nessuno.', 'Aggiungi chi lo usa', 'utente');
   if (liste.icone) {
     liste.icone.className = 'griglia';
@@ -892,12 +920,21 @@ function cambiaAspetto(id, patch) {
   const n = S.nodi.get(id); if (!n) return;
   Object.assign(n, patch); ritocca(pNodo(id), patch, 0); disegnaNodo(id); riempiListe(n);
 }
+const elencoNomi = l => l.length < 2 ? nomeDi(l[0]) : l.slice(0, -1).map(nomeDi).join(', ') + ' e ' + nomeDi(l[l.length - 1]);
+const freccia = o => nomeDi(S.nodi.get(o.da)) + ' → ' + elencoNomi(arrivi(o).map(id => S.nodi.get(id)));
+function schedaAnche(a) {
+  const l = [...S.nodi.values()].filter(o => o.tipo !== 'strumento' && o.id !== a.da && !arrivi(a).includes(o.id)).sort(perNome);
+  return [el('button', { class: 'indietro', type: 'button', text: '← Indietro', onclick: () => { S.scelta = null; disegnaScheda(); } }),
+    el('h2', { class: 'titolo', text: 'A chi altro arriva questa freccia?' }), el('p', { class: 'sez-d', text: 'Toccalo sulla mappa, oppure sceglilo qui. Adesso: ' + freccia(a) + '.' }),
+    l.length ? null : el('p', { class: 'niente', text: 'Non ce ne sono altri: arriva già a tutti.' }),
+    ...l.map(o => el('button', { class: 'voce', type: 'button', onclick: () => { aggiungiArrivo(a.id, o.id); S.scelta = null; disegnaScheda(); } }, el('span', { class: 'campione ' + o.tipo }), nomeDi(o)))];
+}
 function segnaVerso() { document.querySelectorAll('#scheda-corpo .verso').forEach(e => e.classList.toggle('attiva', !!S.sel && e.dataset.verso === S.sel.id)); }
 function schedaArco(a) {
   const da = S.nodi.get(a.da), verso = S.nodi.get(a.a), out = [testa('t-arco', 'Collegamento')];
   const vai = n => el('button', { class: 'b', type: 'button', text: 'Apri ' + nomeDi(n), onclick: () => seleziona({ tipo: 'nodo', id: n.id }) });
   if (a.tipo === 'istruzioni') {
-    const altra = [...S.archi.values()].find(o => o.tipo === 'istruzioni' && o.da === a.a && o.a === a.da), freccia = o => nomeDi(S.nodi.get(o.da)) + ' → ' + nomeDi(S.nodi.get(o.a));
+    const tutte = [a, ...[...S.archi.values()].filter(o => o !== a && o.tipo === 'istruzioni' && arrivi(a).includes(o.da) && arrivi(o).includes(a.da))];   // questa freccia e quelle che tornano indietro
     const casella = (o, id) => {
       const c = el('textarea', { id, rows: '2', autocomplete: 'off', placeholder: 'Per esempio: correzioni', 'aria-label': 'Che cosa gli passa: ' + freccia(o) });
       c.value = o.etichetta;
@@ -906,17 +943,19 @@ function schedaArco(a) {
       c.addEventListener('blur', () => { if (S.sid) manda(pArco(o.id)); });
       return c;
     };
-    const elimina = o => el('button', { class: 'b pericolo', type: 'button', text: altra ? 'Elimina questa freccia' : 'Elimina il collegamento', onclick: () => eliminaArco(o.id) });
-    if (altra) {                                         // due frecce tra gli stessi due: si scrive su tutte e due da qui, senza dover toccare quella giusta
-      out.push(el('p', { class: 'sez-d', text: 'Tra questi due ci sono due frecce, una per verso.' }));
-      [a, altra].sort((x, y) => (x.id < y.id ? -1 : 1)).forEach((o, i) => out.push(el('section', { class: 'sez verso', 'data-verso': o.id }, el('h2', { class: 'titolo', text: freccia(o) }), casella(o, 'c-etichetta' + (i ? '-2' : '')), el('div', { class: 'fila' }, elimina(o)))));
-      out.push(el('div', { class: 'fila' }, vai(da), vai(verso)));
+    const dove = o => [...(arrivi(o).length > 1 ? arrivi(o).map(id => el('div', { class: 'riga' }, bNome(S.nodi.get(id)), bTogli(o, S.nodi.get(id), id))) : []),
+      el('button', { class: 'b tratto', type: 'button', text: '+ Falla arrivare anche a un altro', onclick: () => { S.scelta = { cosa: 'anche', arco: o.id }; disegnaScheda(); } })];
+    const elimina = o => el('button', { class: 'b pericolo', type: 'button', text: tutte.length > 1 ? 'Elimina questa freccia' : 'Elimina il collegamento', onclick: () => eliminaArco(o.id) });
+    if (tutte.length > 1) {                              // andata e ritorno: si scrive su tutte da qui, senza dover toccare quella giusta
+      out.push(el('p', { class: 'sez-d', text: tutte.length === 2 ? 'Qui ci sono due frecce, una per verso.' : 'Qui ci sono ' + tutte.length + ' frecce, tra andata e ritorno.' }));
+      tutte.sort((x, y) => (x.id < y.id ? -1 : 1)).forEach((o, i) => out.push(el('section', { class: 'sez verso', 'data-verso': o.id }, el('h2', { class: 'titolo', text: freccia(o) }), casella(o, 'c-etichetta' + (i ? '-' + (i + 1) : '')), ...dove(o), el('div', { class: 'fila' }, elimina(o)))));
       requestAnimationFrame(segnaVerso);
       return out;
     }
-    out.push(el('h2', { class: 'titolo', text: freccia(a) }), el('p', { class: 'sez-d', text: nomeDi(da) + ' dà istruzioni a ' + nomeDi(verso) + '.' }));
-    out.push(sezione(0, 'Che cosa gli passa', 'Facoltativo: compare scritto sulla freccia.', casella(a, 'c-etichetta')));
-    out.push(el('div', { class: 'fila' }, el('button', { class: 'b', type: 'button', text: 'Inverti la direzione', onclick: () => inverti(a.id) }), vai(da), vai(verso)));
+    const l = arrivi(a).map(id => S.nodi.get(id));
+    out.push(el('h2', { class: 'titolo', text: freccia(a) }), el('p', { class: 'sez-d', text: nomeDi(da) + ' dà ' + (l.length > 1 ? 'le stesse istruzioni a ' : 'istruzioni a ') + elencoNomi(l) + '.' }));
+    out.push(sezione(0, 'Che cosa gli passa', 'Facoltativo: compare scritto sulla freccia.', casella(a, 'c-etichetta')), sezione(0, 'Arriva a', '', ...dove(a)));
+    out.push(el('div', { class: 'fila' }, ...(l.length === 1 ? [el('button', { class: 'b', type: 'button', text: 'Inverti la direzione', onclick: () => inverti(a.id) }), vai(da), vai(l[0])] : [vai(da)])));
   } else {
     out.push(el('h2', { class: 'titolo', text: nomeDi(da) + ' e ' + nomeDi(verso) }), el('p', { class: 'sez-d', text: 'Che cosa può fare ' + nomeDi(da) + ' con ' + nomeDi(verso) + '?' }));
     const c = el('textarea', { id: 'c-uso', rows: '3', autocomplete: 'off', placeholder: a.livello === 'modifica' ? 'Per esempio: aggiunge la scheda di ogni video nuovo.' : 'Per esempio: legge le visualizzazioni di ogni video.', 'aria-label': 'Che cosa fa ' + nomeDi(da) + ' con ' + nomeDi(verso) });
@@ -932,8 +971,8 @@ function schedaScelta(n) {
   const cosa = S.scelta.cosa, archi = [...S.archi.values()];
   const gia = id => archi.some(a => cosa === 'accesso' ? a.tipo === 'accesso' && a.da === n.id && a.a === id
     : cosa === 'utente' ? a.tipo === 'accesso' && a.a === n.id && a.da === id
-    : cosa === 'da' ? a.tipo === 'istruzioni' && a.da === n.id && a.a === id
-    : a.tipo === 'istruzioni' && a.a === n.id && a.da === id);
+    : cosa === 'da' ? a.tipo === 'istruzioni' && a.da === n.id && arrivi(a).includes(id)
+    : a.tipo === 'istruzioni' && arrivi(a).includes(n.id) && a.da === id);
   const candidati = [...S.nodi.values()].filter(o => o.id !== n.id && (cosa === 'accesso' ? o.tipo === 'strumento' : o.tipo !== 'strumento') && !gia(o.id)).sort(perNome);
   const TITOLI = { accesso: 'A che cosa ha accesso ' + nomeDi(n) + '?', utente: 'Chi usa ' + nomeDi(n) + '?', da: 'A chi dà istruzioni ' + nomeDi(n) + '?', riceve: 'Da chi riceve istruzioni ' + nomeDi(n) + '?' };
   return [
@@ -1038,8 +1077,8 @@ function comeTesto() {
   const elenco = l => l.length ? l.join('; ') : 'nessuno';
   const legami = n => ({
     acc: archi.filter(a => a.tipo === 'accesso' && a.da === n.id && S.nodi.has(a.a)).map(a => nm(a.a) + ' (' + (a.livello === 'modifica' ? 'può modificare' : 'può solo vedere') + (a.nota.trim() ? ': ' + a.nota.trim().replace(/\s+/g, ' ') : '') + ')'),
-    da: archi.filter(a => a.tipo === 'istruzioni' && a.da === n.id && S.nodi.has(a.a)).map(a => nm(a.a) + (a.etichetta.trim() ? ' (' + a.etichetta.trim().replace(/\s+/g, ' ') + ')' : '')),
-    ric: archi.filter(a => a.tipo === 'istruzioni' && a.a === n.id && S.nodi.has(a.da)).map(a => nm(a.da) + (a.etichetta.trim() ? ' (' + a.etichetta.trim().replace(/\s+/g, ' ') + ')' : '')),
+    da: archi.filter(a => a.tipo === 'istruzioni' && a.da === n.id && arrivi(a).length).map(a => arrivi(a).map(nm).join(' e ') + (a.etichetta.trim() ? ' (' + a.etichetta.trim().replace(/\s+/g, ' ') + ')' : '')),
+    ric: archi.filter(a => a.tipo === 'istruzioni' && arrivi(a).includes(n.id) && S.nodi.has(a.da)).map(a => nm(a.da) + (a.etichetta.trim() ? ' (' + a.etichetta.trim().replace(/\s+/g, ' ') + ')' : '')),
   });
   for (const n of nodi.filter(n => n.tipo === 'persone')) {
     const l = legami(n);

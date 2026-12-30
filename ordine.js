@@ -3,6 +3,7 @@
 //   Ordine.traccia(nodi, archi)  → Map id → {punti, etichetta}   linee fatte solo di tratti verticali e orizzontali;
 //                                  etichetta: {righe, x, y, ancora, r}  la scritta già mandata a capo e il rettangolo che occupa
 // nodi: {id, tipo, w, h, tw, th, ty, x, y}; tw/th/ty = misure e posto della tessera colorata di uno strumento.
+// archi: {id, tipo, da, a, etichetta, fascio}; quelli con lo stesso fascio sono una freccia sola che parte insieme e poi si divide.
 // Chi comanda sta sopra a chi riceve; strumenti e dati stanno in colonna di lato, oppure sotto a chi li usa.
 // Stessi collegamenti = stesso disegno su ogni dispositivo: niente numeri a caso.
 (() => {
@@ -262,18 +263,19 @@
 
     const libero = (a, b, c, d, no) => !R.some(r => !no.includes(r.id) && r.l - 6 < c && r.r + 6 > a && r.t - 6 < d && r.b + 6 > b);
     const inFila = new Map(); for (const a of archi) { const A = N.get(a.da), B = N.get(a.a); if (a.tipo === 'istruzioni' && A && B && Math.abs(A.x - B.x) < 24 && A.y < B.y) inFila.set(B.id, A.id); }
+    const quante = new Map(nodi.filter(n => n.tipo === 'strumento').map(n => [n.id, archi.filter(a => a.a === n.id).length]));
     function dritta(A, B, istr) {                        // se i due blocchi si guardano, una linea sola
       let best = null;
       for (const p of L.get(A.id)) for (const q of L.get(B.id)) {
         if (p.h !== q.h || p.v === q.v || (q.tocca - p.tocca) * p.v < 14 || (istr && !p.h && Math.abs(A.x - B.x) > 24)) continue;
-        const lo = Math.max(p.min, q.min), hi = Math.min(p.max, q.max); if (hi < lo) continue;
+        const lo = Math.max(p.min, q.min), hi = Math.min(p.max, q.max); if (hi < lo || (hi - lo < 10 && (quante.get(A.id) > 1 || quante.get(B.id) > 1) && !istr)) continue;   // troppo stretto per uno strumento usato da più agenti: non ci passerebbe nessun'altra linea
         const c = lim(A.tipo === 'strumento' ? p.centro : B.tipo === 'strumento' ? q.centro : (p.centro + q.centro) / 2, lo, hi), a = Math.min(p.tocca, q.tocca), b = Math.max(p.tocca, q.tocca);
         if (!(p.h ? libero(a, c, b, c, [A.id, B.id]) : libero(c, a, c, b, [A.id, B.id]))) continue;
         if (!best || b - a < best.n) best = { n: b - a, p, q, pt: p.h ? [[p.tocca, c], [q.tocca, c]] : [[c, p.tocca], [c, q.tocca]] };
       }
       return best;
     }
-    function cerca(A, B, a) {
+    function cerca(A, B, a, lato, miei) {                // lato e miei: per i rami di una freccia che si divide (da dove esce, e i tratti già suoi)
       ora++;
       const heap = [], su = (k, f) => { let i = heap.length; heap.push([f, k]); while (i) { const p = (i - 1) >> 1; if (heap[p][0] <= heap[i][0]) break; [heap[p], heap[i]] = [heap[i], heap[p]]; i = p; } };
       const giu = () => { const r = heap[0], u = heap.pop(); if (heap.length) { heap[0] = u; let i = 0; for (;;) { let m = i; const s = 2 * i + 1; if (s < heap.length && heap[s][0] < heap[m][0]) m = s; if (s + 1 < heap.length && heap[s + 1][0] < heap[m][0]) m = s + 1; if (m === i) break; [heap[m], heap[i]] = [heap[i], heap[m]]; i = m; } } return r; };
@@ -291,13 +293,15 @@
         const l = [];
         for (const s of L.get(n.id)) {
           const fisso = s.h ? dove(xs, s.fuori) : dove(ys, s.fuori), lista = s.h ? ys : xs; if (fisso < 0) continue;
-          for (let k = 0; k < lista.length; k++) if (lista[k] >= s.min && lista[k] <= s.max) { const v = s.h ? fisso * ny + k : k * ny + fisso; if (!chiuso[v]) l.push({ v, s, c: Math.abs(s.fuori - s.tocca) + Math.abs(lista[k] - s.centro) * (a.tipo === 'istruzioni' ? 4 : .7) + pref(n, s, altro) }); }
+          if (lato && n === A && s !== lato) continue;
+          const unica = lato && n === A ? lista.reduce((m, v) => (Math.abs(v - s.centro) < Math.abs(m - s.centro) ? v : m), Infinity) : null;
+          for (let k = 0; k < lista.length; k++) if (lista[k] >= s.min && lista[k] <= s.max && (unica === null || lista[k] === unica)) { const v = s.h ? fisso * ny + k : k * ny + fisso; if (!chiuso[v]) l.push({ v, s, c: Math.abs(s.fuori - s.tocca) + Math.abs(lista[k] - s.centro) * (a.tipo === 'istruzioni' ? 4 : .7) + pref(n, s, altro) }); }
         }
         return l;
       };
       const arrivi = new Map(), par = new Map();
       for (const p of porte(B, A)) { const k = p.v * 2 + (p.s.h ? 0 : 1); if (!arrivi.has(k) || arrivi.get(k).c > p.c) arrivi.set(k, p); }
-      const bx = B.x, by = B.y, stima = v => Math.max(0, Math.abs(xs[(v / ny) | 0] - bx) - B.w / 2 - M) + Math.max(0, Math.abs(ys[v % ny] - by) - B.h / 2 - M);
+      const bx = B.x, by = B.y, stima = v => (miei ? .3 : 1) * (Math.max(0, Math.abs(xs[(v / ny) | 0] - bx) - B.w / 2 - M) + Math.max(0, Math.abs(ys[v % ny] - by) - B.h / 2 - M));
       const prova = (k, c, da) => { if (giro[k] === ora && costo[k] <= c) return; giro[k] = ora; costo[k] = c; padre[k] = da; su(k, c + stima(k >> 1)); };
       for (const p of porte(A, B)) { const k = p.v * 2 + (p.s.h ? 0 : 1); if (giro[k] !== ora || costo[k] > p.c) { par.set(k, p); prova(k, p.c, -1); } }
       let fine = null;
@@ -311,23 +315,40 @@
           const w = ii * ny + jj; if (chiuso[w]) continue;
           if (inizio) { const s = inizio.s, verso = s.h ? (dd === 0 ? ii - i : 0) : (dd === 1 ? jj - j : 0); if (verso === -s.v) continue; }   // non si torna dentro il blocco
           const len = dd ? Math.abs(ys[jj] - ys[j]) : Math.abs(xs[ii] - xs[i]), t = dd ? i * ny + Math.min(j, jj) : Math.min(i, ii) * ny + j;
-          const presi = dd ? usoV[t] : usoH[t], incrocia = dd ? (i && usoH[v - ny] && usoH[v] ? 1 : 0) : (j && usoV[v - 1] && usoV[v] ? 1 : 0);
-          prova(w * 2 + dd, c + len * (1 + Math.min(.5, presi * .12)) + (dd !== d ? 46 : 0) + incrocia * 16, k);
+          const presi = dd ? usoV[t] : usoH[t], mio = miei && miei.has(t * 2 + dd), incrocia = dd ? (i && usoH[v - ny] && usoH[v] ? 1 : 0) : (j && usoV[v - 1] && usoV[v] ? 1 : 0);
+          prova(w * 2 + dd, c + len * (mio ? .3 : 1 + Math.min(.5, presi * .12)) + (dd !== d ? 46 : 0) + incrocia * 16, k);
         }
       }
       if (!fine) return null;
       const via = []; let k = fine.k; for (;;) { via.push(k >> 1); if (padre[k] === -1) break; k = padre[k]; }
       via.reverse();
       const inizio = par.get(k), pt = via.map(v => [xs[(v / ny) | 0], ys[v % ny]]);
-      for (let z = 1; z < via.length; z++) { const p = Math.min(via[z - 1], via[z]); if (Math.abs(via[z] - via[z - 1]) >= ny) usoH[p]++; else usoV[p]++; }
+      const usa = segna => { for (let z = 1; z < via.length; z++) { const p = Math.min(via[z - 1], via[z]), o = Math.abs(via[z] - via[z - 1]) >= ny; segna(p, o); } };
+      if (!lato) usa((p, o) => { if (o) usoH[p]++; else usoV[p]++; });
       pt.unshift(inizio.s.h ? [inizio.s.tocca, pt[0][1]] : [pt[0][0], inizio.s.tocca]);
       const u = pt[pt.length - 1]; pt.push(fine.e.s.h ? [fine.e.s.tocca, u[1]] : [u[0], fine.e.s.tocca]);
-      return { p: inizio.s, q: fine.e.s, pt };
+      return { p: inizio.s, q: fine.e.s, pt, usa, c: fine.c };
+    }
+    function ramifica(l) {                               // una freccia che arriva a più blocchi: esce da un punto solo, fa più strada possibile insieme e poi si divide
+      let best = null;
+      for (const lato of L.get(l[0].A.id)) {
+        const miei = new Set(), rami = []; let c = 0;
+        for (const o of l) { const t = cerca(o.A, o.B, o.a, lato, miei); if (!t) break; c += t.c; t.usa((p, o) => miei.add(p * 2 + (o ? 0 : 1))); rami.push(t); }
+        if (rami.length === l.length && (!best || c < best.c)) best = { c, rami };
+      }
+      if (!best) return false;
+      best.rami.forEach((t, i) => { t.usa((p, o) => { if (o) usoH[p]++; else usoV[p]++; }); t.pt = pulisci(t.pt); out.set(l[i].a.id, t); });
+      return true;
     }
 
     const ordine = archi.filter(a => N.has(a.da) && N.has(a.a) && a.da !== a.a).map(a => { const A = N.get(a.da), B = N.get(a.a); return { a, A, B, d: Math.abs(A.x - B.x) + Math.abs(A.y - B.y) }; })
       .sort((x, y) => (x.a.tipo === 'istruzioni' ? 0 : 1) - (y.a.tipo === 'istruzioni' ? 0 : 1) || x.d - y.d || perId(x.a.id, y.a.id));
+    const fasci = new Set();
     for (const o of ordine) {
+      if (o.a.fascio) {
+        if (fasci.has(o.a.fascio) && out.has(o.a.id)) continue;
+        const l = ordine.filter(x => x.a.fascio === o.a.fascio); if (!fasci.has(o.a.fascio) && l.length > 1) { fasci.add(o.a.fascio); if (ramifica(l)) continue; }
+      }
       const t = dritta(o.A, o.B, o.a.tipo === 'istruzioni') || cerca(o.A, o.B, o.a);
       if (t) { t.pt = pulisci(t.pt); out.set(o.a.id, t); continue; }
       const p = L.get(o.A.id)[o.B.x >= o.A.x ? 0 : 1], q = L.get(o.B.id)[o.B.y >= o.A.y ? 3 : 2];      // blocchi attaccati: un gomito e basta
@@ -354,7 +375,8 @@
 
   function traccia(nodi, archi) {
     nodi = nodi.map(n => ({ ty: 0, tw: n.w, th: n.h, ...n }));
-    const { out, R } = strade(nodi, archi), di = new Map(archi.map(a => [a.id, a])), vie = [...out].map(([id, o]) => ({ id, ramo: di.get(id).tipo === 'istruzioni' ? di.get(id).da : null, ...o }));
+    const { out, R } = strade(nodi, archi), di = new Map(archi.map(a => [a.id, a])), ramo = a => (a.tipo !== 'istruzioni' ? null : a.fascio ? 'f ' + a.fascio : a.da + ' ' + (a.etichetta || '').trim()),   // si uniscono solo i rami della stessa freccia, o frecce che dicono la stessa cosa
+      vie = [...out].map(([id, o]) => ({ id, ...o, ramo: ramo(di.get(id)) }));
     // ogni linea diventa una fila di tratti: asse, coordinata, e l'intervallo in cui si può spostare senza toccare niente
     for (const w of vie) w.seg = w.pt.slice(1).map((b, i) => { const a = w.pt[i], h = Math.abs(a[1] - b[1]) < .5; return { w, i, h, c: h ? a[1] : a[0] }; });
     const capoDi = (s, fin) => { const { w, i } = s, p = w.pt[i], q = w.pt[i + 1], k = s.h ? 0 : 1; return fin ? Math.max(p[k], q[k]) : Math.min(p[k], q[k]); };
@@ -383,7 +405,7 @@
             const [r1, r2, q1, q2] = h ? [r.l, r.r, r.t, r.b] : [r.t, r.b, r.l, r.r]; if (r1 - 4 > s.b || r2 + 4 < s.a) continue;
             if (q2 <= s.ora) s.lo = Math.max(s.lo, q2 + 9); else if (q1 >= s.ora) s.hi = Math.min(s.hi, q1 - 9);
           }
-          if (s.hi - s.lo < 190) s.vuole = (s.lo + s.hi) / 2;
+          if (s.hi - s.lo < 190) s.vuole = (s.lo + s.hi) / 2; else s.vuole = lim(s.ora, s.lo + 15, s.hi - 15);   // non attaccata ai blocchi: lì arrivano le punte delle altre frecce
         }
         if (s.lo > s.hi) s.lo = s.hi = (s.lo + s.hi) / 2;
         s.x = lim(s.vuole, s.lo, s.hi);
@@ -394,8 +416,8 @@
         const p = capo(a), q = capo(b); if (p === q || Math.max(p.lo, q.lo) > Math.min(p.hi, q.hi)) continue;
         tronco.set(q, p); p.lo = Math.max(p.lo, q.lo); p.hi = Math.min(p.hi, q.hi); p.vuole = (p.vuole + q.vuole) / 2; p.x = lim(p.vuole, p.lo, p.hi);
       }
-      const voti = new Map(), numero = new Map(seg.map((s, i) => [s, i])), porteQui = new Map(), chiave = (w, s) => (s.i === 0 ? w.p : w.q);
-      for (const s of seg) if (s.porta) for (const l of new Set([s.i === 0 ? s.w.p : null, s.i === s.w.seg.length - 1 ? s.w.q : null])) if (l) porteQui.set(l, (porteQui.get(l) || 0) + 1);
+      const voti = new Map(), numero = new Map(seg.map((s, i) => [s, i])), porteQui = new Map(), porteDi = s => [s.i === 0 ? s.w.p : null, s.i === s.w.seg.length - 1 ? s.w.q : null].filter(Boolean);
+      for (const s of seg) for (const l of porteDi(s)) { if (!porteQui.has(l)) porteQui.set(l, new Set()); porteQui.get(l).add(capo(s)); }
       for (let i = 0; i < seg.length; i++) for (let j = i + 1; j < seg.length; j++) {
         const a = seg[i], b = seg[j]; if (a.w === b.w || capo(a) === capo(b)) continue;
         const aria = a.porta || b.porta ? 6 : 40; if (a.a > b.b + aria || b.a > a.b + aria) continue;
@@ -403,12 +425,12 @@
         if (!d) { const f = chiPrima(a, b, true, 6), g = chiPrima(a, b, false, 6); d = Math.sign(f + g) || f || g || perId(a.w.id, b.w.id) * .01; }
         const ea = di.get(a.w.id), eb = di.get(b.w.id), gemelle = ea.tipo === 'istruzioni' && eb.tipo === 'istruzioni' && ea.da === eb.a && ea.a === eb.da;
         let s = gemelle ? 22 : SEP;                      // andata e ritorno tra gli stessi due: più staccate, per toccarle e scriverci
-        if (a.porta && b.porta) { const n = porteQui.get(chiave(a.w, a)); if (n > 1) s = Math.min(s, (Math.min(a.hi, b.hi) - Math.max(a.lo, b.lo)) / (n - 1) || SEP); }
+for (const l of porteDi(a)) if (porteDi(b).includes(l)) s = Math.min(s, (l.max - l.min) / Math.max(1, porteQui.get(l).size - 1));   // quante ce ne stanno su quel lato del blocco
         // più linee unite in un tronco: chi sta prima lo decidono tutte insieme, se no si tirano da due parti
         const p = capo(a), q = capo(b), dritto = numero.get(p) < numero.get(q), k = dritto ? numero.get(p) + ' ' + numero.get(q) : numero.get(q) + ' ' + numero.get(p), v = voti.get(k) || { p: dritto ? p : q, q: dritto ? q : p, d: 0, s: 3 };
         v.d += dritto ? d : -d; v.s = Math.max(v.s, s); voti.set(k, v);
       }
-      const coppie = [...voti.values()].map(v => (v.d > 0 ? [v.q, v.p, v.s] : [v.p, v.q, v.s]));
+      const coppie = [...voti.values()].map(v => (v.d > 0 ? [v.q, v.p, v.s] : [v.p, v.q, v.s])).map(([p, q, s]) => [p, q, Math.max(3, Math.min(s, q.hi - p.lo))]);
       for (let g = 0; g < 80; g++) {
         let mosso = false;
         for (const [a, b, s] of coppie) {
@@ -425,17 +447,19 @@
     const tratti = vie.flatMap(w => w.pt.slice(1).map((b, i) => { const a = w.pt[i]; return { id: w.id, i: i + 1, l: Math.min(a[0], b[0]), r: Math.max(a[0], b[0]), t: Math.min(a[1], b[1]), b: Math.max(a[1], b[1]) }; }));
     const messe = [], ris = new Map(), A = di, tocca = (p, q, m) => Math.max(0, Math.min(p.r, q.r + m) - Math.max(p.l, q.l - m)) * Math.max(0, Math.min(p.b, q.b + m) - Math.max(p.t, q.t - m));
     for (const w of vie) {
-      const testo = A.get(w.id).tipo === 'istruzioni' ? (A.get(w.id).etichetta || '').trim() : ''; let e = null;
+      const testo = A.get(w.id).tipo === 'istruzioni' && (!A.get(w.id).fascio || A.get(w.id).fascio === w.id) ? (A.get(w.id).etichetta || '').trim() : ''; let e = null;
       if (testo) {
-        let best = null;
+        let best = null; const rami = A.get(w.id).fascio ? vie.filter(v => A.get(v.id).fascio === A.get(w.id).fascio) : [w];
+        const passa = (v, x, y) => v.pt.some((q, n) => { const p = v.pt[n - 1]; return p && x > Math.min(p[0], q[0]) - 1 && x < Math.max(p[0], q[0]) + 1 && y > Math.min(p[1], q[1]) - 1 && y < Math.max(p[1], q[1]) + 1; });
         const cerca = stacchi => {
-          for (let i = 1; i < w.pt.length; i++) {
+          for (const w of rami) for (let i = 1; i < w.pt.length; i++) {
             const a = w.pt[i - 1], b = w.pt[i], o = Math.abs(a[1] - b[1]) < .5, len = Math.abs(a[0] - b[0]) + Math.abs(a[1] - b[1]), forme = new Map();
             for (const m of o ? [Math.min(len - 10, 260), 170, 130, 100, 76] : [170, 130, 100, 76]) if (m >= 50) { const f = aCapo(testo, m), k = f.righe.join('\n'); if (!forme.has(k)) forme.set(k, f); }
             for (const f of forme.values()) for (const t of [.5, .35, .65, .2, .8]) for (const s of [1, -1]) for (const d of stacchi) {
               const x = a[0] + (b[0] - a[0]) * t, y = a[1] + (b[1] - a[1]) * t;
               const r = o ? { l: x - f.w / 2, r: x + f.w / 2, t: s > 0 ? y - 4 - d - f.h : y + 4 + d, b: s > 0 ? y - 4 - d : y + 4 + d + f.h } : { l: s > 0 ? x + 7 + d : x - 7 - d - f.w, r: s > 0 ? x + 7 + d + f.w : x - 7 - d, t: y - f.h / 2, b: y + f.h / 2 };
               let c = Math.abs(t - .5) * 8 + (s > 0 ? 0 : 3) + (o ? 0 : 2) + (len < 16 ? 30 : 0) - Math.min(8, len / 40) - (i === w.pt.length - 1 ? 2 : 0) + (f.righe.length - 1) * 2.5 + d * .6;
+              if (rami.length > 1 && !rami.every(v => passa(v, x, y))) c += 16;   // meglio sul pezzo in comune: la scritta vale per tutti i rami
               c += o ? (f.w + 8 > len ? 24 + (f.w + 8 - len) * .3 : 0) : Math.max(0, f.h - len) * .4;
               for (const q of R) { const z = tocca(r, q, 2); if (z) c += 60 + z * .8; }
               for (const q of messe) { const z = tocca(r, q, 3); if (z) c += 40 + z * .8; }
