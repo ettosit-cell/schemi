@@ -96,7 +96,7 @@ function nNodo(id, d) {
 }
 function nArco(id, d) {
   d = d || {};
-  return { id, tipo: d.tipo === 'accesso' ? 'accesso' : 'istruzioni', da: testo(d.da), a: testo(d.a), etichetta: testo(d.etichetta).slice(0, 200), livello: d.livello === 'modifica' ? 'modifica' : 'vede' };
+  return { id, tipo: d.tipo === 'accesso' ? 'accesso' : 'istruzioni', da: testo(d.da), a: testo(d.a), etichetta: testo(d.etichetta).slice(0, 200), nota: testo(d.nota), livello: d.livello === 'modifica' ? 'modifica' : 'vede' };
 }
 function corpoNodo(n) {
   const b = { tipo: n.tipo, nome: n.nome, x: n.x, y: n.y };
@@ -105,7 +105,7 @@ function corpoNodo(n) {
   else { b.icona = n.icona; b.colore = n.colore; b.nota = n.nota; }
   return b;
 }
-const corpoArco = a => a.tipo === 'accesso' ? { tipo: 'accesso', da: a.da, a: a.a, livello: a.livello } : { tipo: 'istruzioni', da: a.da, a: a.a, etichetta: a.etichetta };
+const corpoArco = a => a.tipo === 'accesso' ? { tipo: 'accesso', da: a.da, a: a.a, livello: a.livello, nota: a.nota } : { tipo: 'istruzioni', da: a.da, a: a.a, etichetta: a.etichetta };
 const nomeDi = n => n ? (n.nome.trim() || SENZA[n.tipo]) : '?';
 const perNome = (a, b) => nomeDi(a).localeCompare(nomeDi(b), 'it');
 const pNodo = id => 'schemi/' + S.sid + '/nodi/' + id;
@@ -562,9 +562,9 @@ function rimisura() { for (const [id, e] of elNodi) dim.set(id, misura(e)); rior
 
 /* ---------- gesti: trascinare un blocco, spostare la tela, pizzicare per ingrandire ---------- */
 const punt = new Map();
-function arcoVicino(cx, cy) {
+function arcoVicino(cx, cy, entro) {
   const r = piano.getBoundingClientRect(), v = S.vista, x = (cx - r.left - v.x) / v.k, y = (cy - r.top - v.y) / v.k;
-  let meglio = null, d = Math.max(13, 17 / v.k);
+  let meglio = null, d = entro ? entro / v.k : Math.max(13, 17 / v.k);
   for (const [id, via] of vie) {
     if (!S.archi.has(id)) continue;
     let m = Infinity; const p = via.punti, q = via.etichetta && via.etichetta.r;
@@ -587,7 +587,8 @@ piano.addEventListener('pointerdown', e => {
     toccato = true; return;
   }
   if (punt.size > 2) return;
-  const en = e.target.closest && e.target.closest('.nodo');
+  let en = e.target.closest && e.target.closest('.nodo');
+  if (en && en === e.target && en.dataset.tipo === 'strumento' && arcoVicino(e.clientX, e.clientY, 14)) en = null;   // di fianco all'icona il riquadro è vuoto: lì sotto passa la linea
   const n = en && S.nodi.get(en.dataset.id);
   gesto = n ? { tipo: 'nodo', id: n.id, sx: e.clientX, sy: e.clientY, x0: n.x, y0: n.y, mosso: false }
     : { tipo: 'fondo', arco: arcoVicino(e.clientX, e.clientY), sx: e.clientX, sy: e.clientY, v0: { ...S.vista }, mosso: false };
@@ -685,7 +686,7 @@ function collegaNodi(idA, idB) {
   if (sA || sB) {
     const chi = sA ? B : A, cosa = sA ? A : B;
     if (!creaArco('accesso', chi.id, cosa.id)) return false;
-    avviso(nomeDi(chi) + ' può vedere ' + nomeDi(cosa) + '. Tocca la linea per cambiare.');
+    avviso(nomeDi(chi) + ' può vedere ' + nomeDi(cosa) + '. Tocca la linea per scrivere che cosa ci fa.');
   } else {
     if (!creaArco('istruzioni', idA, idB)) return false;
     avviso(nomeDi(A) + ' dà istruzioni a ' + nomeDi(B) + '. Tocca la freccia per scriverci sopra.');
@@ -850,7 +851,11 @@ function segmento(a, grande) {
 }
 function bNome(altro) { return el('button', { class: 'riga-nome', type: 'button', text: nomeDi(altro), onclick: () => seleziona({ tipo: 'nodo', id: altro.id }) }); }
 function bTogli(a, altro) { return el('button', { class: 'x', type: 'button', 'aria-label': 'Togli il collegamento con ' + nomeDi(altro), text: '×', onclick: () => eliminaArco(a.id) }); }
-function rigaAccesso(a, altro) { return el('div', { class: 'riga' }, altro.tipo === 'strumento' ? tessera(altro, true) : null, bNome(altro), segmento(a), bTogli(a, altro)); }
+function rigaAccesso(a, altro) {
+  const nota = a.nota.trim();
+  return el('div', { class: 'riga accesso' }, altro.tipo === 'strumento' ? tessera(altro, true) : null, bNome(altro), segmento(a), bTogli(a, altro),
+    el('button', { class: 'riga-uso' + (nota ? ' scritta' : ''), type: 'button', text: nota || 'Scrivi che cosa ci fa', onclick: () => seleziona({ tipo: 'arco', id: a.id }) }));
+}
 function rigaIstruzioni(a, altro) {
   return el('div', { class: 'riga' }, bNome(altro),
     el('button', { class: 'riga-nota', type: 'button', text: a.etichetta.trim() || 'aggiungi una nota', onclick: () => seleziona({ tipo: 'arco', id: a.id }) }), bTogli(a, altro));
@@ -914,7 +919,11 @@ function schedaArco(a) {
     out.push(el('div', { class: 'fila' }, el('button', { class: 'b', type: 'button', text: 'Inverti la direzione', onclick: () => inverti(a.id) }), vai(da), vai(verso)));
   } else {
     out.push(el('h2', { class: 'titolo', text: nomeDi(da) + ' e ' + nomeDi(verso) }), el('p', { class: 'sez-d', text: 'Che cosa può fare ' + nomeDi(da) + ' con ' + nomeDi(verso) + '?' }));
-    out.push(segmento(a, true), el('div', { class: 'fila' }, vai(da), vai(verso)));
+    const c = el('textarea', { id: 'c-uso', rows: '3', autocomplete: 'off', placeholder: a.livello === 'modifica' ? 'Per esempio: aggiunge la scheda di ogni video nuovo.' : 'Per esempio: legge le visualizzazioni di ogni video.', 'aria-label': 'Che cosa fa ' + nomeDi(da) + ' con ' + nomeDi(verso) });
+    c.value = a.nota;
+    c.addEventListener('input', () => { const arco = S.archi.get(a.id); if (!arco) return; arco.nota = c.value; cresci(c); ritocca(pArco(a.id), { nota: c.value }, 700); });
+    c.addEventListener('blur', () => { if (S.sid) manda(pArco(a.id)); });
+    out.push(segmento(a, true), sezione(0, 'Che cosa ci fa', '', c), el('div', { class: 'fila' }, vai(da), vai(verso)));
   }
   out.push(el('div', { class: 'fondo' }, el('button', { class: 'b pericolo', type: 'button', text: 'Elimina il collegamento', onclick: () => eliminaArco(a.id) })));
   return out;
@@ -1028,7 +1037,7 @@ function comeTesto() {
   const nm = id => nomeDi(S.nodi.get(id));
   const elenco = l => l.length ? l.join('; ') : 'nessuno';
   const legami = n => ({
-    acc: archi.filter(a => a.tipo === 'accesso' && a.da === n.id && S.nodi.has(a.a)).map(a => nm(a.a) + ' (' + (a.livello === 'modifica' ? 'può modificare' : 'può solo vedere') + ')'),
+    acc: archi.filter(a => a.tipo === 'accesso' && a.da === n.id && S.nodi.has(a.a)).map(a => nm(a.a) + ' (' + (a.livello === 'modifica' ? 'può modificare' : 'può solo vedere') + (a.nota.trim() ? ': ' + a.nota.trim().replace(/\s+/g, ' ') : '') + ')'),
     da: archi.filter(a => a.tipo === 'istruzioni' && a.da === n.id && S.nodi.has(a.a)).map(a => nm(a.a) + (a.etichetta.trim() ? ' (' + a.etichetta.trim().replace(/\s+/g, ' ') + ')' : '')),
     ric: archi.filter(a => a.tipo === 'istruzioni' && a.a === n.id && S.nodi.has(a.da)).map(a => nm(a.da) + (a.etichetta.trim() ? ' (' + a.etichetta.trim().replace(/\s+/g, ' ') + ')' : '')),
   });
@@ -1043,7 +1052,7 @@ function comeTesto() {
   const strumenti = nodi.filter(n => n.tipo === 'strumento');
   if (strumenti.length) r.push('', 'STRUMENTI E DATI');
   for (const n of strumenti) {
-    const chi = archi.filter(a => a.tipo === 'accesso' && a.a === n.id && S.nodi.has(a.da)).map(a => nm(a.da) + ' (' + (a.livello === 'modifica' ? 'può modificare' : 'può solo vedere') + ')');
+    const chi = archi.filter(a => a.tipo === 'accesso' && a.a === n.id && S.nodi.has(a.da)).map(a => nm(a.da) + ' (' + (a.livello === 'modifica' ? 'può modificare' : 'può solo vedere') + (a.nota.trim() ? ': ' + a.nota.trim().replace(/\s+/g, ' ') : '') + ')');
     r.push('- ' + nomeDi(n) + (n.nota.trim() ? ': ' + n.nota.trim() : '') + ' | usato da: ' + elenco(chi));
   }
   return r.join('\n');

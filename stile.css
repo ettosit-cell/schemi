@@ -309,3 +309,8 @@ input.c-nome {
 .verso { margin-top: 14px; padding: 2px 0 2px 12px; border-left: 3px solid var(--bordo); }
 .verso.attiva { border-left-color: var(--accento); }
 .verso .titolo { margin: 0 0 8px; font-size: 16px; }
+
+/* ---------- strumenti e dati: sotto a ogni accesso, che cosa ci fa ---------- */
+.riga.accesso { flex-wrap: wrap; row-gap: 0; padding-top: 4px; }
+.riga-uso { flex: 1 0 100%; min-height: 34px; padding: 2px 0 9px; border: 0; background: none; color: var(--accento); font-size: 13px; line-height: 1.35; text-align: left; overflow-wrap: anywhere; }
+.riga-uso.scritta { color: var(--sotto); }
