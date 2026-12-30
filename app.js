@@ -217,8 +217,8 @@ function racconta(e) {
   if (k.includes('testo')) return 'testo delle istruzioni';
   if (k.includes('auto')) return 'ordine automatico';
   if (k.includes('livello')) return 'tipo di accesso';
-  if (k.includes('da')) return 'direzione della freccia';
-  if (k.includes('anche')) return 'arrivi della freccia';
+  if (k.includes('da')) return k.includes('a') ? 'direzione della freccia' : 'partenza del collegamento';
+  if (k.includes('a') || k.includes('anche')) return 'arrivo del collegamento';
   if (k.includes('icona') || k.includes('colore')) return chi('aspetto di');
   return k.includes('nome') ? 'nome' : 'testo';
 }
@@ -609,6 +609,7 @@ piano.addEventListener('pointerdown', e => {
   }
   if (punt.size > 2) return;
   let en = e.target.closest && e.target.closest('.nodo');
+  if (en) { const q = en.getBoundingClientRect(); if ((e.clientX < q.left || e.clientX > q.right || e.clientY < q.top || e.clientY > q.bottom) && arcoVicino(e.clientX, e.clientY)) en = null; }   // il telefono sposta il tocco sul blocco più vicino: se il dito era fuori, vince la linea
   if (en && en === e.target && en.dataset.tipo === 'strumento' && arcoVicino(e.clientX, e.clientY, 14)) en = null;   // di fianco all'icona il riquadro è vuoto: lì sotto passa la linea
   const n = en && S.nodi.get(en.dataset.id);
   gesto = n ? { tipo: 'nodo', id: n.id, sx: e.clientX, sy: e.clientY, x0: n.x, y0: n.y, mosso: false }
@@ -678,7 +679,7 @@ function fineTrascina(g) {
 }
 function toccaNodo(id) {
   if (!S.nodi.has(id)) return;
-  if (S.scelta && S.scelta.cosa === 'anche') { if (aggiungiArrivo(S.scelta.arco, id)) { S.scelta = null; disegnaScheda(); } return; }
+  if (S.scelta && S.scelta.arco) { if (scegliCapo(id)) { S.scelta = null; disegnaScheda(); } return; }   // si sta scegliendo un capo di una freccia
   if (S.collega) {
     if (!S.collega.da) S.collega.da = id;
     else if (S.collega.da === id) S.collega.da = null;
@@ -750,6 +751,25 @@ function arriviNuovi(a, l) {
   a.a = l[0]; a.anche = l.slice(1); if (!inOrdine()) toccato = true;
   ritocca(pArco(a.id), { a: a.a, anche: a.anche }, 0); riordina(true); pallini(); rivedi();
 }
+// Sposta un capo del collegamento su un altro blocco: «da» = da chi parte, «a» = a chi arriva (al posto di vecchio). Scritte e permessi restano.
+function cambiaCapo(id, capo, vecchio, nuovo) {
+  const a = S.archi.get(id), n = S.nodi.get(nuovo); if (!a || !n || nuovo === (capo === 'da' ? a.da : vecchio)) return false;
+  const no = perche(a, capo, vecchio, n); if (no) { avviso(no); return false; }
+  if (!inOrdine()) toccato = true;
+  if (capo === 'da') { a.da = nuovo; ritocca(pArco(id), { da: nuovo }, 0); riordina(true); pallini(); rivedi(); }
+  else if (a.tipo === 'accesso') { a.a = nuovo; ritocca(pArco(id), { a: nuovo }, 0); riordina(true); pallini(); rivedi(); }
+  else arriviNuovi(a, arrivi(a).map(x => (x === vecchio ? nuovo : x)));
+  avviso(capo === 'da' ? 'Ora parte da ' + nomeDi(n) + '.' : 'Ora arriva a ' + nomeDi(n) + '.');
+  return true;
+}
+function perche(a, capo, vecchio, n) {                   // perché quel blocco non va bene; niente se va bene
+  const strumento = n.tipo === 'strumento';
+  if (capo === 'da' ? strumento : strumento !== (a.tipo === 'accesso')) return capo === 'da' ? 'Un collegamento parte da un agente o da delle persone.' : a.tipo === 'accesso' ? 'Questa linea arriva a uno strumento o a dei dati.' : 'Questa freccia porta istruzioni: può arrivare solo ad agenti o persone.';
+  if (capo === 'da' ? arrivi(a).includes(n.id) : n.id === a.da) return a.anche.length || a.tipo === 'accesso' ? 'È già all\'altro capo di questa freccia.' : 'È già all\'altro capo: per girarla usa «Inverti la direzione».';
+  if (capo === 'a' && arrivi(a).includes(n.id)) return 'Arriva già a ' + nomeDi(n) + '.';
+  const da = capo === 'da' ? n.id : a.da, verso = capo === 'da' ? arrivi(a) : [n.id];
+  return [...S.archi.values()].some(o => o !== a && o.tipo === a.tipo && o.da === da && arrivi(o).some(x => verso.includes(x))) ? 'C\'è già un collegamento uguale.' : '';
+}
 function cambiaLivello(id, liv) {
   const a = S.archi.get(id); if (!a || a.livello === liv) return;
   a.livello = liv; ritocca(pArco(id), { livello: liv }, 0); disegnaArchi(); aggiornaScheda();
@@ -815,7 +835,7 @@ function disegnaScheda() {
   if (S.sel.tipo === 'arco') {
     const a = S.archi.get(S.sel.id);
     if (!a || !S.nodi.has(a.da) || !arrivi(a).length) return seleziona(null);
-    pezzi = S.scelta && S.scelta.cosa === 'anche' && S.archi.has(S.scelta.arco) ? schedaAnche(S.archi.get(S.scelta.arco)) : schedaArco(a);
+    pezzi = S.scelta && S.archi.has(S.scelta.arco) ? schedaCapo(S.archi.get(S.scelta.arco)) : schedaArco(a);
   } else {
     const n = S.nodi.get(S.sel.id);
     if (!n) return seleziona(null);
@@ -933,17 +953,27 @@ function cambiaAspetto(id, patch) {
 }
 const elencoNomi = l => l.length < 2 ? nomeDi(l[0]) : l.slice(0, -1).map(nomeDi).join(', ') + ' e ' + nomeDi(l[l.length - 1]);
 const freccia = o => nomeDi(S.nodi.get(o.da)) + ' → ' + elencoNomi(arrivi(o).map(id => S.nodi.get(id)));
-function schedaAnche(a) {
-  const l = [...S.nodi.values()].filter(o => o.tipo !== 'strumento' && o.id !== a.da && !arrivi(a).includes(o.id)).sort(perNome);
+// S.scelta di una freccia: { arco, cosa: 'anche' } un arrivo in più; { arco, cosa: 'da' } o { arco, cosa: 'a', vecchio } un capo da cambiare
+const scegliCapo = id => S.scelta.cosa === 'anche' ? aggiungiArrivo(S.scelta.arco, id) : cambiaCapo(S.scelta.arco, S.scelta.cosa, S.scelta.vecchio, id);
+function schedaCapo(a) {
+  const { cosa, vecchio } = S.scelta, capo = cosa === 'da' ? 'da' : 'a', ora = S.nodi.get(cosa === 'da' ? a.da : vecchio);
+  const l = [...S.nodi.values()].filter(o => o !== ora && !perche(a, capo, vecchio, o)).sort(perNome);
+  const T = { da: 'Da chi deve partire?', a: a.tipo === 'accesso' ? 'A quale strumento deve arrivare?' : 'A chi deve arrivare?', anche: 'A chi altro arriva questa freccia?' }[cosa];
   return [el('button', { class: 'indietro', type: 'button', text: '← Indietro', onclick: () => { S.scelta = null; disegnaScheda(); } }),
-    el('h2', { class: 'titolo', text: 'A chi altro arriva questa freccia?' }), el('p', { class: 'sez-d', text: 'Toccalo sulla mappa, oppure sceglilo qui. Adesso: ' + freccia(a) + '.' }),
-    l.length ? null : el('p', { class: 'niente', text: 'Non ce ne sono altri: arriva già a tutti.' }),
-    ...l.map(o => el('button', { class: 'voce', type: 'button', onclick: () => { aggiungiArrivo(a.id, o.id); S.scelta = null; disegnaScheda(); } }, el('span', { class: 'campione ' + o.tipo }), nomeDi(o)))];
+    el('h2', { class: 'titolo', text: T }), el('p', { class: 'sez-d', text: 'Toccalo sulla mappa, oppure sceglilo qui. Adesso: ' + freccia(a) + '.' }),
+    l.length ? null : el('p', { class: 'niente', text: 'Non c\'è nessun altro blocco adatto.' }),
+    ...l.map(o => el('button', { class: 'voce', type: 'button', onclick: () => { scegliCapo(o.id); S.scelta = null; disegnaScheda(); } }, o.tipo === 'strumento' ? tessera(o, true) : el('span', { class: 'campione ' + o.tipo }), nomeDi(o)))];
+}
+function capi(a) {                                       // «Parte da» e «Arriva a»: il nome apre il blocco, «Cambia» sposta la freccia su un altro
+  const riga = (scritta, n, cosa, ...altro) => el('div', { class: 'riga capo' }, el('span', { class: 'capo-t', text: scritta }), bNome(n),
+    el('button', { class: 'p-link cambia', type: 'button', 'aria-label': 'Cambia ' + scritta.toLowerCase() + ' ' + nomeDi(n), text: 'Cambia', onclick: () => { S.scelta = { arco: a.id, cosa, vecchio: n.id }; disegnaScheda(); } }), ...altro);
+  const l = arrivi(a).map(id => S.nodi.get(id));
+  return el('div', { class: 'capi' }, riga('Parte da', S.nodi.get(a.da), 'da'), ...l.map((n, i) => riga(i ? 'e a' : 'Arriva a', n, 'a', l.length > 1 ? bTogli(a, n, n.id) : null)),
+    a.tipo === 'istruzioni' ? el('button', { class: 'p-link', type: 'button', text: '+ Falla arrivare anche a un altro', onclick: () => { S.scelta = { arco: a.id, cosa: 'anche' }; disegnaScheda(); } }) : null);
 }
 function segnaVerso() { document.querySelectorAll('#scheda-corpo .verso').forEach(e => e.classList.toggle('attiva', !!S.sel && e.dataset.verso === S.sel.id)); }
 function schedaArco(a) {
   const da = S.nodi.get(a.da), verso = S.nodi.get(a.a), out = [testa('t-arco', 'Collegamento')];
-  const vai = n => el('button', { class: 'b', type: 'button', text: 'Apri ' + nomeDi(n), onclick: () => vaiA(n.id) });
   if (a.tipo === 'istruzioni') {
     const tutte = [a, ...[...S.archi.values()].filter(o => o !== a && o.tipo === 'istruzioni' && arrivi(a).includes(o.da) && arrivi(o).includes(a.da))];   // questa freccia e quelle che tornano indietro
     const casella = (o, id) => {
@@ -954,26 +984,22 @@ function schedaArco(a) {
       c.addEventListener('blur', () => { if (S.sid) manda(pArco(o.id)); });
       return c;
     };
-    const dove = o => [...(arrivi(o).length > 1 ? arrivi(o).map(id => el('div', { class: 'riga' }, bNome(S.nodi.get(id)), bTogli(o, S.nodi.get(id), id))) : []),
-      el('button', { class: 'b tratto', type: 'button', text: '+ Falla arrivare anche a un altro', onclick: () => { S.scelta = { cosa: 'anche', arco: o.id }; disegnaScheda(); } })];
     const elimina = o => el('button', { class: 'b pericolo', type: 'button', text: tutte.length > 1 ? 'Elimina questa freccia' : 'Elimina il collegamento', onclick: () => eliminaArco(o.id) });
     if (tutte.length > 1) {                              // andata e ritorno: si scrive su tutte da qui, senza dover toccare quella giusta
       out.push(el('p', { class: 'sez-d', text: tutte.length === 2 ? 'Qui ci sono due frecce, una per verso.' : 'Qui ci sono ' + tutte.length + ' frecce, tra andata e ritorno.' }));
-      tutte.sort((x, y) => (x.id < y.id ? -1 : 1)).forEach((o, i) => out.push(el('section', { class: 'sez verso', 'data-verso': o.id }, el('h2', { class: 'titolo', text: freccia(o) }), casella(o, 'c-etichetta' + (i ? '-' + (i + 1) : '')), ...dove(o), el('div', { class: 'fila' }, elimina(o)))));
+      tutte.sort((x, y) => (x.id < y.id ? -1 : 1)).forEach((o, i) => out.push(el('section', { class: 'sez verso', 'data-verso': o.id }, el('h2', { class: 'titolo', text: freccia(o) }), casella(o, 'c-etichetta' + (i ? '-' + (i + 1) : '')), capi(o), el('div', { class: 'fila' }, elimina(o)))));
       requestAnimationFrame(segnaVerso);
       return out;
     }
-    const l = arrivi(a).map(id => S.nodi.get(id));
-    out.push(el('h2', { class: 'titolo', text: freccia(a) }), el('p', { class: 'sez-d', text: nomeDi(da) + ' dà ' + (l.length > 1 ? 'le stesse istruzioni a ' : 'istruzioni a ') + elencoNomi(l) + '.' }));
-    out.push(sezione(0, 'Che cosa gli passa', 'Facoltativo: compare scritto sulla freccia.', casella(a, 'c-etichetta')), sezione(0, 'Arriva a', '', ...dove(a)));
-    out.push(el('div', { class: 'fila' }, ...(l.length === 1 ? [el('button', { class: 'b', type: 'button', text: 'Inverti la direzione', onclick: () => inverti(a.id) }), vai(da), vai(l[0])] : [vai(da)])));
+    out.push(el('h2', { class: 'titolo', text: freccia(a) }), capi(a), sezione(0, 'Che cosa gli passa', 'Facoltativo: compare scritto sulla freccia.', casella(a, 'c-etichetta')));
+    if (arrivi(a).length === 1) out.push(el('div', { class: 'fila' }, el('button', { class: 'b', type: 'button', text: 'Inverti la direzione', onclick: () => inverti(a.id) })));
   } else {
-    out.push(el('h2', { class: 'titolo', text: nomeDi(da) + ' e ' + nomeDi(verso) }), el('p', { class: 'sez-d', text: 'Che cosa può fare ' + nomeDi(da) + ' con ' + nomeDi(verso) + '?' }));
+    out.push(el('h2', { class: 'titolo', text: freccia(a) }), capi(a));
     const c = el('textarea', { id: 'c-uso', rows: '3', autocomplete: 'off', placeholder: a.livello === 'modifica' ? 'Per esempio: aggiunge la scheda di ogni video nuovo.' : 'Per esempio: legge le visualizzazioni di ogni video.', 'aria-label': 'Che cosa fa ' + nomeDi(da) + ' con ' + nomeDi(verso) });
     c.value = a.nota;
     c.addEventListener('input', () => { const arco = S.archi.get(a.id); if (!arco) return; arco.nota = c.value; cresci(c); ritocca(pArco(a.id), { nota: c.value }, 700); });
     c.addEventListener('blur', () => { if (S.sid) manda(pArco(a.id)); });
-    out.push(segmento(a, true), sezione(0, 'Che cosa ci fa', '', c), el('div', { class: 'fila' }, vai(da), vai(verso)));
+    out.push(segmento(a, true), sezione(0, 'Che cosa ci fa', '', c));
   }
   out.push(el('div', { class: 'fondo' }, el('button', { class: 'b pericolo', type: 'button', text: 'Elimina il collegamento', onclick: () => eliminaArco(a.id) })));
   return out;

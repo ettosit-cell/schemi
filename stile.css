@@ -356,3 +356,10 @@ input.c-nome {
 }
 @media (max-width: 520px) { .in-pagina #b-mappa span, .in-pagina #b-annulla span { display: none; } .in-pagina #b-mappa { padding: 0 6px 0 2px; } }
 @media (orientation: landscape) and (max-height: 480px) { #p-nav { width: 196px; padding: 6px 8px; gap: 0; } .p-voce { min-height: 44px; padding: 5px 8px; font-size: 14px; } }
+
+/* ---------- i due capi di un collegamento ---------- */
+.capi { margin: 8px 0 14px; }
+.riga.capo { gap: 6px; }
+.capo-t { flex: none; width: 66px; color: var(--tenue); font-size: 13.5px; }
+.cambia { flex: none; margin: 0; min-height: 40px; padding: 0 8px; }
+.verso .capi { margin: 10px 0 0; }
