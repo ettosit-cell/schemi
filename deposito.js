@@ -30,7 +30,7 @@
     } catch { throw Object.assign(new Error('senza rete'), { code: 'unavailable' }); }
     if (!r.ok) {
       const s = r.status;
-      throw Object.assign(new Error('risposta ' + s), { status: s, code: s === 401 || s === 403 ? 'revoked' : s === 429 ? 'quota_exceeded' : s >= 500 ? 'unavailable' : 'invalid_argument' });
+      throw Object.assign(new Error('risposta ' + s), { status: s, code: s === 401 || s === 403 ? 'revoked' : s === 409 ? 'conflitto' : s === 429 ? 'quota_exceeded' : s >= 500 ? 'unavailable' : 'invalid_argument' });
     }
     return r.json();
   }
@@ -66,7 +66,10 @@
     if (fresco) { clearTimeout(tCopia); tCopia = setTimeout(salvaCopia, 800); }
   }
   const pianifica = () => { if (!tEmetti) tEmetti = setTimeout(() => emetti(false), 0); };
-  function salvaCopia() { scrivi('schemi.copia', JSON.stringify([...docs].filter(([, o]) => !o.sporco).map(([p, o]) => [p, o.dati, o.g]))); }
+  function salvaCopia() {
+    const l = [...docs].filter(([, o]) => !o.sporco).map(([p, o]) => [p, o.dati, o.g]), tutto = JSON.stringify(l);
+    scrivi('schemi.copia', tutto.length < 4e6 ? tutto : JSON.stringify(l.filter(([p]) => !p.includes('/testi/'))));   // la memoria del dispositivo è piccola: se non ci sta tutto, almeno la mappa
+  }
   function leggiCopia() {
     try {
       const l = JSON.parse(leggi('schemi.copia') || 'null');
@@ -123,10 +126,12 @@
       for (let giri = 0; ; giri++) {
         try {
           const g = Number(await chiama('schemi_scrivi', { p_chiave: chiave, p_ops: ops })) || 0;
+          // se dall'ultima lettura ho scritto solo io, quello che c'è qui è già quello del database: non serve riprenderlo
+          const soloIo = g - ps.length === giro && ps.every(p => inVolo.get(p) === 1); if (soloIo) giro = g;
           for (const p of ps) {
-          mioGiro.set(p, Math.max(mioGiro.get(p) || 0, g - ps.length + 1 + ps.indexOf(p)));
-          const o = docs.get(p);
-          if (o && inVolo.get(p) === 1) { o.g = -1; o.sporco = false; }   // -1: al prossimo giro si riprende com'è nel database, con dentro anche i ritocchi degli altri
+            const mia = g - ps.length + 1 + ps.lastIndexOf(p); mioGiro.set(p, Math.max(mioGiro.get(p) || 0, mia));
+            const o = docs.get(p);
+            if (o && inVolo.get(p) === 1) { o.g = soloIo ? mia : -1; o.sporco = false; }   // -1: al prossimo giro si riprende com'è nel database, con dentro anche i ritocchi degli altri
           }
           return;
         } catch (e) {
@@ -159,6 +164,21 @@
       });
     }
   };
+  // Un testo lungo: si scrive solo se nel database c'è ancora la versione da cui si è partiti; se no «conflitto», e chi chiama unisce e riprova.
+  async function scriviTesto(p, testo) {
+    if (docs.has(p) && (docs.get(p).g < 0 || docs.get(p).sporco)) await leggiGiro();
+    const atteso = Math.max(0, docs.get(p)?.g ?? 0);
+    inVolo.set(p, (inVolo.get(p) || 0) + 1);
+    try {
+      const g = Number(await chiama('schemi_scrivi', { p_chiave: chiave, p_ops: [{ op: 'set', path: p, data: { testo }, atteso }] })) || 0;
+      mioGiro.set(p, g); metti(p, { testo }, g); if (g - 1 === giro) giro = g;
+      pianifica();
+    } catch (e) {
+      if (e.status === 401 || e.status === 403) porta(true);
+      if (e.code === 'conflitto') { inVolo.delete(p); await leggiGiro(); inVolo.set(p, 1); }
+      throw e;
+    } finally { const n = (inVolo.get(p) || 1) - 1; if (n > 0) inVolo.set(p, n); else inVolo.delete(p); }
+  }
   const vedi = p => { const o = docs.get(p); return o ? { ...o.dati } : null; };
   const sotto = p => [...docs.keys()].filter(k => k.startsWith(p + '/'));
   const doc = p => ({
@@ -233,5 +253,5 @@
     return `${location.origin}${location.pathname}#invito=${segreto}`;
   }
 
-  window.Deposito = { collection, doc, insieme, tutto, vedi, sotto, invita, puoInvitare: () => puoInvitare, avvia() { copia = leggiCopia(); if (copia) emetti(true); batti(); } };
+  window.Deposito = { collection, doc, insieme, tutto, vedi, sotto, scriviTesto, fresco: () => fresco && !fuori, invita, puoInvitare: () => puoInvitare, avvia() { copia = leggiCopia(); if (copia) emetti(true); batti(); } };
 })();

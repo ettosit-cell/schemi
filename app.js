@@ -97,7 +97,7 @@ function nNodo(id, d) {
 function nArco(id, d) {
   d = d || {};
   const anche = d.tipo !== 'accesso' && Array.isArray(d.anche) ? [...new Set(d.anche)].filter(x => typeof x === 'string' && x && x !== d.a && x !== d.da).slice(0, 20) : [];   // gli altri a cui arriva la stessa freccia
-  return { id, anche, tipo: d.tipo === 'accesso' ? 'accesso' : 'istruzioni', da: testo(d.da), a: testo(d.a), etichetta: testo(d.etichetta).slice(0, 200), nota: testo(d.nota), livello: d.livello === 'modifica' ? 'modifica' : 'vede' };
+  return { id, anche, tipo: d.tipo === 'accesso' ? 'accesso' : 'istruzioni', da: testo(d.da), a: testo(d.a), etichetta: testo(d.etichetta).slice(0, 600), nota: testo(d.nota), livello: d.livello === 'modifica' ? 'modifica' : 'vede' };
 }
 function corpoNodo(n) {
   const b = { tipo: n.tipo, nome: n.nome, x: n.x, y: n.y };
@@ -113,11 +113,13 @@ const nomeDi = n => n ? (n.nome.trim() || SENZA[n.tipo]) : '?';
 const perNome = (a, b) => nomeDi(a).localeCompare(nomeDi(b), 'it');
 const pNodo = id => 'schemi/' + S.sid + '/nodi/' + id;
 const pArco = id => 'schemi/' + S.sid + '/archi/' + id;
+const pTesto = id => 'schemi/' + S.sid + '/testi/' + id;                          // le istruzioni di un agente: un documento loro, possono essere lunghissime
+const istruzioniDi = n => (testi && testi.leggi(pTesto(n.id))) || n.istruzioni;
 const schemiOrdinati = () => [...S.schemi.values()].sort((a, b) => a.creato - b.creato || a.nome.localeCompare(b.nome, 'it'));
 
 /* ================= dati: database condiviso, oppure memoria di questo dispositivo ================= */
 const CHIAVE = 'schemi-agentici-v1';
-let db = null, locale = null;
+let db = null, locale = null, testi = null;
 const coda = new Map();     // percorso -> ultima scrittura (una alla volta per documento)
 const attese = new Map();   // percorso -> { patch, t } ritocchi non ancora mandati
 const nuovi = new Set();    // creati qui, non ancora confermati
@@ -167,7 +169,7 @@ function ritoccaInsieme(lista) {                         // più ritocchi in una
   segna(lista.map(([p, d]) => ritocco(p, d)));
   accoda(lista[0][0], () => db.insieme(lista)).then(() => { for (const [p] of lista) if (!coda.has(p) && !attese.has(p)) sopra.delete(p); });
 }
-function mandaTutto() { for (const p of [...attese.keys()]) manda(p); if (S.locale) scriviLocale(); }
+function mandaTutto() { for (const p of [...attese.keys()]) manda(p); if (testi) { testi.fissaTutto(); testi.mandaTutto(); } if (S.locale) scriviLocale(); }
 function togli(path, muto) {
   if (!db) { salvaLocale(); return Promise.resolve(true); }
   if (!muto) { const prima = ultimo(path); if (prima) segna([{ path, intero: true, prima, dopo: null }]); }
@@ -194,9 +196,9 @@ function ritocco(path, patch) {
 function segna(cambi, scrivendo) {
   const t = Date.now(), u = fatte[fatte.length - 1], sid = cambi[0].path.split('/')[1];
   rifare.length = 0;
-  if (scrivendo && u && u.scrivendo && u.sid === sid && t - u.t < 5000 && uguali([u.cambi[0].path, Object.keys(u.cambi[0].dopo)], [cambi[0].path, Object.keys(cambi[0].dopo)])) { Object.assign(u.cambi[0].dopo, cambi[0].dopo); u.t = t; return segnaAnnulla(); }
+  if (scrivendo && u && u.scrivendo && u.sid === sid && (cambi[0].dopo.testo === undefined ? t - u.t < 5000 : t - u.t < 2500 && t - u.da < 20000) && uguali([u.cambi[0].path, Object.keys(u.cambi[0].dopo)], [cambi[0].path, Object.keys(cambi[0].dopo)])) { Object.assign(u.cambi[0].dopo, cambi[0].dopo); u.t = t; return segnaAnnulla(); }
   if (!aperta || aperta.sid !== sid) {
-    aperta = { sid, cambi: [], t, scrivendo: !!scrivendo }; fatte.push(aperta); if (fatte.length > 100) fatte.shift();
+    aperta = { sid, cambi: [], t, da: t, scrivendo: !!scrivendo }; fatte.push(aperta); if (fatte.length > 100) fatte.shift();
     setTimeout(() => { aperta = null; }, 0);
   }
   for (const c of cambi) {
@@ -212,6 +214,7 @@ function racconta(e) {
   if (uno.intero) return uno.path.includes('/archi/') ? (uno.dopo ? 'collegamento nuovo' : 'collegamento tolto') : uno.dopo ? 'blocco nuovo' : chi('eliminazione di');
   const k = Object.keys(uno.dopo);
   if (k.includes('x')) { const m = c.filter(x => x.dopo && 'x' in x.dopo && (x.dopo.x !== x.prima.x || x.dopo.y !== x.prima.y)); return m.length === 1 && c.length === 1 ? chi('spostamento di') : 'spostamento'; }
+  if (k.includes('testo')) return 'testo delle istruzioni';
   if (k.includes('auto')) return 'ordine automatico';
   if (k.includes('livello')) return 'tipo di accesso';
   if (k.includes('da')) return 'direzione della freccia';
@@ -226,7 +229,7 @@ async function annulla(indietro) {
   finisciCollega(); mandaTutto(); aperta = null;
   const e = pila.pop(), base = 'schemi/' + e.sid; annullando = true; segnaAnnulla();
   try {
-    await Promise.all(e.cambi.map(c => coda.get(c.path)).filter(Boolean));
+    await Promise.all(e.cambi.map(c => c.path.includes('/testi/') ? testi.manda(c.path) : coda.get(c.path)).filter(Boolean));
     const ops = [], schema = e.cambi.find(c => c.path === base && c.intero), arrivo = schema && (indietro ? schema.prima : schema.dopo);
     let saltati = 0;
     if (schema && !arrivo) {                              // togliere uno schema intero: solo se dentro non c'è il lavoro di altri
@@ -314,11 +317,22 @@ function suArchi(sid, snap) {
   if (!snap.metadata.fromCache) rete();
   dopoDati();
 }
+function suTesti(sid, snap) {
+  if (sid !== S.sid) return;
+  const visti = new Set();
+  for (const d of snap.docs) { const path = pTesto(d.id); visti.add(path); if (visteDoc.get(path) !== d) { visteDoc.set(path, d); testi.arrivato(path); } }
+  for (const path of [...visteDoc.keys()]) if (path.includes('/testi/') && !visti.has(path)) { visteDoc.delete(path); testi.arrivato(path); }
+  pallini();
+}
 function dopoDati() {
   const pronto = S.caricati.nodi && S.caricati.archi, primo = piano.classList.contains('attesa');
   if (pronto) { riordina(!primo); piano.classList.remove('attesa'); }
   pallini(); vuoto();
   if (!toccato && pronto) centra(!primo);
+  if (pronto && primo && !P) try {                       // l'app si è ricaricata mentre si leggeva una pagina: si torna lì
+    const [sid, id, sez] = JSON.parse(sessionStorage.getItem('schemi.pagina') || '[]');
+    if (sid === S.sid && S.nodi.has(id)) { if (history.state && history.state.pagina) history.replaceState(null, ''); apriPagina(id, sez); }
+  } catch (e) {}
   aggiornaScheda();
 }
 function dopoSchemi() {
@@ -336,7 +350,7 @@ function dopoSchemi() {
 function ricordato() { try { return localStorage.getItem(CHIAVE + '-ultimo'); } catch (e) { return null; } }
 
 function chiudiSchema() {
-  mandaTutto();
+  tornaAllaMappa(); mandaTutto();
   for (const f of stacca) try { f(); } catch (e) {}
   stacca = []; S.sid = null; S.nodi.clear(); S.archi.clear(); S.sel = null; S.scelta = null;
   S.caricati.nodi = S.caricati.archi = false;
@@ -354,6 +368,7 @@ function apri(sid) {
     const b = 'schemi/' + sid + '/';
     stacca.push(db.collection(b + 'nodi').onSnapshot(s => suNodi(sid, s), guasto));
     stacca.push(db.collection(b + 'archi').onSnapshot(s => suArchi(sid, s), guasto));
+    stacca.push(db.collection(b + 'testi').onSnapshot(s => suTesti(sid, s), guasto));
   } else {
     const s = locale.schemi[sid] || {};
     for (const [id, d] of Object.entries(s.nodi || {})) { S.nodi.set(id, nNodo(id, d)); disegnaNodo(id); }
@@ -447,7 +462,7 @@ function caratteristiche(n) {
     if (a.tipo === 'accesso') { if (a.da === n.id && S.nodi.has(a.a)) acc = true; }
     else { const l = arrivi(a); if (a.da === n.id && l.length) da = true; if (l.includes(n.id) && S.nodi.has(a.da)) ric = true; }
   }
-  return [!!n.istruzioni.trim(), !!n.compito.trim(), acc, da, ric];
+  return [!!istruzioniDi(n).trim(), !!n.compito.trim(), acc, da, ric];
 }
 function disegnaNodo(id) {
   const n = S.nodi.get(id); let e = elNodi.get(id);
@@ -632,6 +647,7 @@ function fineGesto(e) {
 }
 piano.addEventListener('pointerup', fineGesto);
 piano.addEventListener('pointercancel', fineGesto);
+piano.addEventListener('touchend', e => { if (P && e.cancelable) e.preventDefault(); }, { passive: false });   // il tocco che apre una pagina non deve finire anche sul suo testo e aprire la tastiera
 piano.addEventListener('contextmenu', e => e.preventDefault());
 piano.addEventListener('wheel', e => {
   e.preventDefault(); toccato = true; cancelAnimationFrame(animazione);
@@ -669,7 +685,12 @@ function toccaNodo(id) {
     else if (collegaNodi(S.collega.da, id)) return finisciCollega();   // fatto: si torna subito a toccare normalmente
     return segnaCollega();
   }
-  seleziona({ tipo: 'nodo', id });
+  vaiA(id);
+}
+function vaiA(id) {                                      // un agente ha la sua pagina, uno strumento la sua scheda sulla mappa
+  const n = S.nodi.get(id); if (!n) return;
+  if (n.tipo !== 'strumento') return apriPagina(id);
+  tornaAllaMappa(); seleziona({ tipo: 'nodo', id });
 }
 function toccaFondo() {
   if (S.collega) return finisciCollega();
@@ -749,8 +770,8 @@ function postoLibero(x, y) {
   for (const [i, j] of passi) if (!occupato(x + i * 200, y + j * 112)) return { x: x + i * 200, y: y + j * 112 };
   return { x: x + 40, y: y + 40 };
 }
-function creaNodo(tipo, p) {
-  const n = nNodo(nuovoId(), { tipo, nome: '', x: Math.round(p.x / 8) * 8, y: Math.round(p.y / 8) * 8, icona: 'dati', colore: 'blu' });
+function creaNodo(tipo, p, nome) {
+  const n = nNodo(nuovoId(), { tipo, nome: nome || '', x: Math.round(p.x / 8) * 8, y: Math.round(p.y / 8) * 8, icona: 'dati', colore: 'blu' });
   S.nodi.set(n.id, n); scrivi(pNodo(n.id), corpoNodo(n), true); if (!inOrdine()) toccato = true;
   disegnaNodo(n.id); riordina(true); vuoto();
   return n;
@@ -768,6 +789,9 @@ function eliminaNodo(id) {
     if (a.da === id || (arrivi(a).includes(id) && !l.length)) { S.archi.delete(a.id); togli(pArco(a.id)); }
     else if (arrivi(a).includes(id)) { a.a = l[0]; a.anche = l.slice(1); ritocca(pArco(a.id), { a: a.a, anche: a.anche }, 0); }   // agli altri continua ad arrivare
   }
+  const pt = pTesto(id), t = testi.leggi(pt);
+  if (t) segna([{ path: pt, intero: true, prima: { testo: t }, dopo: null }]);
+  testi.scarta(pt); if (db.vedi(pt)) togli(pt, true);
   S.nodi.delete(id); togli(pNodo(id)); disegnaNodo(id);
   seleziona(null); riordina(true); pallini(); vuoto(); rivedi();
 }
@@ -802,6 +826,7 @@ function disegnaScheda() {
   corpo.querySelectorAll('textarea').forEach(cresci);
 }
 function aggiornaScheda() {
+  aggiornaPagina();
   if (!S.sel) return;
   const attivo = document.activeElement, scrivendo = scheda.contains(attivo) && /^(INPUT|TEXTAREA)$/.test(attivo.tagName);
   if (S.sel.tipo === 'arco') {
@@ -852,17 +877,10 @@ function schedaNodo(n) {
   const segna = n.tipo === 'strumento' ? 'Nome, per esempio Dati di Instagram' : n.tipo === 'persone' ? 'Chi sono' : 'Nome dell\'agente';
   out.push(campo('input', n, 'nome', { class: 'c-nome', id: 'c-nome', placeholder: segna, 'aria-label': 'Nome' }));
   const lista = k => (liste[k] = el('div'));
-  if (n.tipo === 'agente') {
-    out.push(sezione(1, 'Istruzioni', 'Il suo messaggio di sistema: quello che legge prima di fare qualsiasi cosa.', campo('textarea', n, 'istruzioni', { id: 'c-istruzioni', 'aria-label': 'Istruzioni', placeholder: 'Chi è, come ragiona, che cosa non deve mai fare…' })));
-    out.push(sezione(2, 'Compito', 'Che cosa deve fare.', campo('textarea', n, 'compito', { id: 'c-compito', 'aria-label': 'Compito', placeholder: 'Per esempio: decide che cosa esce, dove e quando.' })));
-    out.push(sezione(3, 'Accessi', 'Gli strumenti con cui agisce e i dati che può vedere o modificare.', lista('accessi')));
-    out.push(sezione(4, 'Dà istruzioni a', 'Gli agenti a cui può dire che cosa fare.', lista('da')));
-    out.push(sezione(5, 'Riceve istruzioni da', 'Chi può dirgli che cosa fare.', lista('riceve')));
-  } else if (n.tipo === 'persone') {
-    out.push(sezione(0, 'Ruolo', 'Che cosa decidono.', campo('textarea', n, 'compito', { id: 'c-compito', 'aria-label': 'Ruolo', placeholder: 'Per esempio: decidono l\'obiettivo e hanno il veto.' })));
-    out.push(sezione(0, 'Accessi', 'Che cosa possono vedere o modificare.', lista('accessi')));
-    out.push(sezione(0, 'Danno istruzioni a', '', lista('da')));
-    out.push(sezione(0, 'Ricevono istruzioni da', '', lista('riceve')));
+  if (n.tipo !== 'strumento') {                          // appena aggiunto: nome e due parole, il resto sta nella sua pagina
+    const ag = n.tipo === 'agente';
+    out.push(sezione(0, ag ? 'Compito' : 'Ruolo', 'In breve: si legge sulla mappa, sotto al nome.', campo('textarea', n, 'compito', { id: 'c-compito', 'aria-label': ag ? 'Compito' : 'Ruolo', placeholder: ag ? 'Per esempio: decide che cosa esce, dove e quando.' : 'Per esempio: decidono l\'obiettivo e hanno il veto.' })));
+    out.push(el('div', { class: 'fila' }, el('button', { class: 'b pieno', type: 'button', text: ag ? 'Scrivi le istruzioni' : 'Apri la pagina', onclick: () => vaiA(n.id) })));
   } else {
     out.push(sezione(0, 'Icona', '', lista('icone')));
     out.push(sezione(0, 'Colore', '', lista('colori')));
@@ -877,16 +895,12 @@ function segmento(a, grande) {
   const b = (liv, t) => el('button', { type: 'button', class: liv, 'aria-pressed': String(a.livello === liv), text: t, onclick: () => cambiaLivello(a.id, liv) });
   return el('div', { class: 'seg' + (grande ? ' grande' : ''), role: 'group', 'aria-label': 'Tipo di accesso' }, b('vede', grande ? 'Può solo vedere' : 'Vede'), b('modifica', grande ? 'Può anche modificare' : 'Modifica'));
 }
-function bNome(altro) { return el('button', { class: 'riga-nome', type: 'button', text: nomeDi(altro), onclick: () => seleziona({ tipo: 'nodo', id: altro.id }) }); }
+function bNome(altro) { return el('button', { class: 'riga-nome', type: 'button', text: nomeDi(altro), onclick: () => vaiA(altro.id) }); }
 function bTogli(a, altro, arrivo) { return el('button', { class: 'x', type: 'button', 'aria-label': 'Togli il collegamento con ' + nomeDi(altro), text: '×', onclick: () => arrivo ? togliArrivo(a.id, arrivo) : eliminaArco(a.id) }); }
 function rigaAccesso(a, altro) {
   const nota = a.nota.trim();
   return el('div', { class: 'riga accesso' }, altro.tipo === 'strumento' ? tessera(altro, true) : null, bNome(altro), segmento(a), bTogli(a, altro),
     el('button', { class: 'riga-uso' + (nota ? ' scritta' : ''), type: 'button', text: nota || 'Scrivi che cosa ci fa', onclick: () => seleziona({ tipo: 'arco', id: a.id }) }));
-}
-function rigaIstruzioni(a, altro, arrivo) {
-  return el('div', { class: 'riga' }, bNome(altro),
-    el('button', { class: 'riga-nota', type: 'button', text: a.etichetta.trim() || 'aggiungi una nota', onclick: () => seleziona({ tipo: 'arco', id: a.id }) }), bTogli(a, altro, arrivo));
 }
 function riempi(cont, righe, niente, invito, cosa) {
   cont.replaceChildren(...(righe.length ? righe : [el('p', { class: 'niente', text: niente })]),
@@ -895,9 +909,6 @@ function riempi(cont, righe, niente, invito, cosa) {
 function riempiListe(n) {
   const archi = [...S.archi.values()], altro = (a, k) => S.nodi.get(a[k]);
   const ordina = (lista, k) => lista.filter(a => altro(a, k)).sort((p, q) => perNome(altro(p, k), altro(q, k)));
-  if (liste.accessi) riempi(liste.accessi, ordina(archi.filter(a => a.tipo === 'accesso' && a.da === n.id), 'a').map(a => rigaAccesso(a, altro(a, 'a'))), 'Ancora nessun accesso.', 'Aggiungi un accesso', 'accesso');
-  if (liste.da) riempi(liste.da, archi.filter(a => a.tipo === 'istruzioni' && a.da === n.id).flatMap(a => arrivi(a).map(id => [a, S.nodi.get(id)])).sort((p, q) => perNome(p[1], q[1])).map(([a, o]) => rigaIstruzioni(a, o, o.id)), 'Per ora a nessuno.', 'Aggiungi a chi le dà', 'da');
-  if (liste.riceve) riempi(liste.riceve, ordina(archi.filter(a => a.tipo === 'istruzioni' && arrivi(a).includes(n.id)), 'da').map(a => rigaIstruzioni(a, altro(a, 'da'), n.id)), 'Per ora da nessuno.', 'Aggiungi da chi le riceve', 'riceve');
   if (liste.utenti) riempi(liste.utenti, ordina(archi.filter(a => a.tipo === 'accesso' && a.a === n.id), 'da').map(a => rigaAccesso(a, altro(a, 'da'))), 'Per ora non lo usa nessuno.', 'Aggiungi chi lo usa', 'utente');
   if (liste.icone) {
     liste.icone.className = 'griglia';
@@ -932,11 +943,11 @@ function schedaAnche(a) {
 function segnaVerso() { document.querySelectorAll('#scheda-corpo .verso').forEach(e => e.classList.toggle('attiva', !!S.sel && e.dataset.verso === S.sel.id)); }
 function schedaArco(a) {
   const da = S.nodi.get(a.da), verso = S.nodi.get(a.a), out = [testa('t-arco', 'Collegamento')];
-  const vai = n => el('button', { class: 'b', type: 'button', text: 'Apri ' + nomeDi(n), onclick: () => seleziona({ tipo: 'nodo', id: n.id }) });
+  const vai = n => el('button', { class: 'b', type: 'button', text: 'Apri ' + nomeDi(n), onclick: () => vaiA(n.id) });
   if (a.tipo === 'istruzioni') {
     const tutte = [a, ...[...S.archi.values()].filter(o => o !== a && o.tipo === 'istruzioni' && arrivi(a).includes(o.da) && arrivi(o).includes(a.da))];   // questa freccia e quelle che tornano indietro
     const casella = (o, id) => {
-      const c = el('textarea', { id, rows: '2', autocomplete: 'off', placeholder: 'Per esempio: correzioni', 'aria-label': 'Che cosa gli passa: ' + freccia(o) });
+      const c = el('textarea', { id, rows: '2', maxlength: '600', autocomplete: 'off', placeholder: 'Per esempio: correzioni', 'aria-label': 'Che cosa gli passa: ' + freccia(o) });
       c.value = o.etichetta;
       c.addEventListener('focus', () => { if (S.sel && S.sel.id !== o.id && S.archi.has(o.id)) { S.sel = { tipo: 'arco', id: o.id }; disegnaArchi(); segnaVerso(); } });
       c.addEventListener('input', () => { const arco = S.archi.get(o.id); if (!arco) return; arco.etichetta = c.value; cresci(c); ritocca(pArco(o.id), { etichetta: c.value }, 700); chiediArchi(); if (inOrdine()) ordinaTraPoco(); });
@@ -967,23 +978,24 @@ function schedaArco(a) {
   out.push(el('div', { class: 'fondo' }, el('button', { class: 'b pericolo', type: 'button', text: 'Elimina il collegamento', onclick: () => eliminaArco(a.id) })));
   return out;
 }
-function schedaScelta(n) {
-  const cosa = S.scelta.cosa, archi = [...S.archi.values()];
-  const gia = id => archi.some(a => cosa === 'accesso' ? a.tipo === 'accesso' && a.da === n.id && a.a === id
+function candidati(n, cosa, arco) {                      // chi si può ancora collegare a n in quel modo
+  const archi = [...S.archi.values()];
+  const gia = id => arco ? id === arco.da || arrivi(arco).includes(id) : archi.some(a => cosa === 'accesso' ? a.tipo === 'accesso' && a.da === n.id && a.a === id
     : cosa === 'utente' ? a.tipo === 'accesso' && a.a === n.id && a.da === id
     : cosa === 'da' ? a.tipo === 'istruzioni' && a.da === n.id && arrivi(a).includes(id)
     : a.tipo === 'istruzioni' && arrivi(a).includes(n.id) && a.da === id);
-  const candidati = [...S.nodi.values()].filter(o => o.id !== n.id && (cosa === 'accesso' ? o.tipo === 'strumento' : o.tipo !== 'strumento') && !gia(o.id)).sort(perNome);
-  const TITOLI = { accesso: 'A che cosa ha accesso ' + nomeDi(n) + '?', utente: 'Chi usa ' + nomeDi(n) + '?', da: 'A chi dà istruzioni ' + nomeDi(n) + '?', riceve: 'Da chi riceve istruzioni ' + nomeDi(n) + '?' };
+  return [...S.nodi.values()].filter(o => o.id !== n.id && (cosa === 'accesso' ? o.tipo === 'strumento' : o.tipo !== 'strumento') && !gia(o.id)).sort(perNome);
+}
+const domanda = (n, cosa) => ({ accesso: 'A che cosa ha accesso ' + nomeDi(n) + '?', utente: 'Chi usa ' + nomeDi(n) + '?', da: 'A chi dà istruzioni ' + nomeDi(n) + '?', riceve: 'Da chi riceve istruzioni ' + nomeDi(n) + '?' })[cosa];
+function schedaScelta(n) {                               // nella scheda di uno strumento: chi lo usa
+  const cosa = S.scelta.cosa, l = candidati(n, cosa);
   return [
     el('button', { class: 'indietro', type: 'button', text: '← Indietro', onclick: () => { S.scelta = null; disegnaScheda(); } }),
-    el('h2', { class: 'titolo', text: TITOLI[cosa] }),
-    candidati.length ? null : el('p', { class: 'niente', text: 'Non ce ne sono altri: creane uno nuovo.' }),
-    ...candidati.map(o => el('button', { class: 'voce', type: 'button', onclick: () => { legaScelta(n, cosa, o.id); S.scelta = null; disegnaScheda(); } },
-      o.tipo === 'strumento' ? tessera(o, true) : el('span', { class: 'campione ' + o.tipo }), nomeDi(o))),
-    el('button', { class: 'b tratto', type: 'button', text: cosa === 'accesso' ? '+ Nuovo strumento o dato' : '+ Nuovo agente', onclick: () => {
-      const dx = cosa === 'accesso' ? 240 : cosa === 'utente' ? -240 : 0, dy = cosa === 'da' ? 160 : cosa === 'riceve' ? -160 : 0;
-      const nuovo = creaNodo(cosa === 'accesso' ? 'strumento' : 'agente', postoLibero(n.x + dx, n.y + dy));
+    el('h2', { class: 'titolo', text: domanda(n, cosa) }),
+    l.length ? null : el('p', { class: 'niente', text: 'Non ce ne sono altri: creane uno nuovo.' }),
+    ...l.map(o => el('button', { class: 'voce', type: 'button', onclick: () => { legaScelta(n, cosa, o.id); S.scelta = null; disegnaScheda(); } }, el('span', { class: 'campione ' + o.tipo }), nomeDi(o))),
+    el('button', { class: 'b tratto', type: 'button', text: '+ Nuovo agente', onclick: () => {
+      const nuovo = creaNodo('agente', postoLibero(n.x - 240, n.y));
       legaScelta(n, cosa, nuovo.id); seleziona({ tipo: 'nodo', id: nuovo.id });
       if (campi.nome) campi.nome.focus({ preventScroll: true });
     } }),
@@ -994,6 +1006,165 @@ function legaScelta(n, cosa, altro) {
   else if (cosa === 'utente') creaArco('accesso', altro, n.id);
   else if (cosa === 'da') creaArco('istruzioni', n.id, altro);
   else creaArco('istruzioni', altro, n.id);
+}
+
+/* ================= la pagina di un agente: tutto lo schermo, le istruzioni per prime ================= */
+const pagina = $('#pagina'), pNav = $('#p-nav'), pCorpo = $('#p-corpo'), pNome = $('#p-nome');
+let P = null;                                            // { id, sez, scelta, prof: quante pagine si sono aperte una dall'altra }
+const SEZIONI = { istruzioni: 'Istruzioni', compito: 'Compito', accessi: 'Accessi', da: 'Dà istruzioni a', riceve: 'Riceve istruzioni da' };
+const SEZIONI_PERSONE = { compito: 'Ruolo', accessi: 'Accessi', da: 'Danno istruzioni a', riceve: 'Ricevono istruzioni da' };
+const sezioniDi = n => (n.tipo === 'persone' ? SEZIONI_PERSONE : SEZIONI);
+const fermate = new Map();                               // agente e parte -> dove si era arrivati a leggere, finché l'app resta aperta
+const quanteParole = t => (t.match(/\S+/g) || []).length, inParole = k => k.toLocaleString('it-IT') + (k === 1 ? ' parola' : ' parole');
+const ricordaPagina = v => { try { if (v) sessionStorage.setItem('schemi.pagina', JSON.stringify(v)); else sessionStorage.removeItem('schemi.pagina'); } catch (e) {} };
+
+function apriPagina(id, sez) {
+  const n = S.nodi.get(id); if (!n || n.tipo === 'strumento') return;
+  const prof = (P ? P.prof : 0) + 1; lasciaPagina();
+  try { history.pushState({ pagina: id, prof }, ''); } catch (e) {}   // il tasto indietro del telefono torna alla mappa, non esce dall'app
+  mostraPagina(id, prof, sez);
+}
+function mostraPagina(id, prof, sez) {
+  const n = S.nodi.get(id); if (!n) return chiudiPagina();
+  if (S.collega) finisciCollega();
+  chiudiTendina(); if (S.sel) seleziona(null);
+  P = { id, prof, sez: sezioniDi(n)[sez] ? sez : Object.keys(sezioniDi(n))[0], scelta: null };
+  document.body.classList.add('in-pagina'); pagina.hidden = false; ricordaPagina([S.sid, id, P.sez]);
+  tastiera(); disegnaPagina();
+}
+function lasciaPagina() {                                // prima di cambiare pagina: si segna il punto e si manda quello che manca
+  if (!P) return;
+  const t = $('#p-testo'); if (t) fermate.set(P.id + P.sez, t.scrollTop);
+  const a = document.activeElement; if (pagina.contains(a) || a === pNome) a.blur();
+  mandaTutto();
+}
+function chiudiPagina() {
+  if (!P) return;
+  lasciaPagina(); P = null; pagina.hidden = true; pNav.replaceChildren(); pCorpo.replaceChildren(); document.body.classList.remove('in-pagina');
+  ricordaPagina(null); tastiera(); riordina(false); if (!toccato && S.caricati.nodi) centra(false);
+}
+function tornaAllaMappa() {
+  if (!P) return;
+  const prof = history.state && history.state.prof === P.prof ? P.prof : 0; chiudiPagina(); if (prof) history.go(-prof);
+}
+addEventListener('popstate', e => {
+  const s = e.state; if (!P && !(s && s.pagina)) return;
+  if (s && s.pagina && S.nodi.has(s.pagina)) { lasciaPagina(); mostraPagina(s.pagina, s.prof || 1); } else chiudiPagina();
+});
+function tastiera() {                                    // quando si apre la tastiera la pagina si accorcia: la riga che si scrive resta in vista
+  const v = window.visualViewport, b = document.body.style;
+  if (P && v && v.scale < 1.02 && v.height < document.documentElement.clientHeight - 60) { b.height = v.height + 'px'; b.top = v.offsetTop + 'px'; } else b.height = b.top = '';
+}
+if (window.visualViewport) for (const x of ['resize', 'scroll']) visualViewport.addEventListener(x, tastiera);
+
+function conteggi(n) {
+  const archi = [...S.archi.values()], q = l => l.length ? String(l.length) : 'nessuno', p = t => { const k = quanteParole(t); return k ? inParole(k) : 'da scrivere'; };
+  return { istruzioni: p(istruzioniDi(n)), compito: p(n.compito), accessi: q(archi.filter(a => a.tipo === 'accesso' && a.da === n.id && S.nodi.has(a.a))),
+    da: q(archi.filter(a => a.tipo === 'istruzioni' && a.da === n.id).flatMap(arrivi)), riceve: q(archi.filter(a => a.tipo === 'istruzioni' && arrivi(a).includes(n.id) && S.nodi.has(a.da))) };
+}
+function disegnaNav(n) {
+  const k = conteggi(n);
+  pNav.replaceChildren(...Object.entries(sezioniDi(n)).map(([s, nome], i) => el('button', { class: 'p-voce', type: 'button', 'data-sez': s, 'aria-current': s === P.sez ? 'page' : null, onclick: () => vaiSezione(s) },
+    el('span', { class: 'num', text: String(i + 1) }), el('span', {}, nome, el('small', { text: k[s] })))));
+}
+function vaiSezione(s) {
+  if (!P || (P.sez === s && !P.scelta)) return;
+  lasciaPagina(); P.sez = s; P.scelta = null; ricordaPagina([S.sid, P.id, s]); disegnaPagina();
+}
+function disegnaPagina() {
+  const n = P && S.nodi.get(P.id); if (!n) return;
+  if (document.activeElement !== pNome) pNome.value = n.nome;
+  pNome.placeholder = n.tipo === 'persone' ? 'Chi sono' : 'Nome dell\'agente';
+  disegnaNav(n); disegnaCorpo();
+  const v = pNav.querySelector('[aria-current]'); if (v) v.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+}
+function aggiornaPagina() {                              // è arrivato qualcosa di nuovo: si aggiorna senza disturbare chi sta scrivendo
+  if (!P) return;
+  const n = S.nodi.get(P.id);
+  if (!n) { if (S.caricati.nodi) { tornaAllaMappa(); avviso('Questo agente non c\'è più.'); } return; }
+  const attivo = document.activeElement; if (attivo !== pNome && pNome.value !== n.nome) pNome.value = n.nome;
+  disegnaNav(n);
+  if (P.sez === 'istruzioni' && !P.scelta) return;       // le istruzioni le aggiorna testoCambiato, senza spostare il cursore
+  if (P.sez === 'compito' && !P.scelta) { const t = $('#p-testo'); if (t && t !== attivo && t.value !== n.compito) t.value = n.compito; return; }
+  if (pCorpo.contains(attivo) && /^(INPUT|TEXTAREA)$/.test(attivo.tagName)) { P.dopo = true; return; }
+  const y = pCorpo.firstElementChild ? pCorpo.firstElementChild.scrollTop : 0; disegnaCorpo(); pCorpo.firstElementChild.scrollTop = y;
+}
+pCorpo.addEventListener('focusout', () => setTimeout(() => { if (P && P.dopo && !pCorpo.contains(document.activeElement)) { P.dopo = false; aggiornaPagina(); } }, 0));
+pCorpo.addEventListener('pointerdown', e => { const a = document.activeElement; if (a && a.tagName === 'TEXTAREA' && a.id !== 'p-testo' && pCorpo.contains(a) && e.target.closest('button')) a.blur(); }, true);
+
+function foglio(n, valore, segna, quando, piede) {       // un testo a tutto spazio
+  const t = el('textarea', { id: 'p-testo', 'aria-label': sezioniDi(n)[P.sez] + ' di ' + nomeDi(n), placeholder: segna }), conto = el('span'); let tc = 0;
+  t.value = valore;
+  const conta = () => { const k = quanteParole(t.value); conto.textContent = k ? inParole(k) : ''; }; conta();
+  t.addEventListener('input', () => {
+    quando(t.value); clearTimeout(tc);
+    tc = setTimeout(() => { conta(); const v = P && S.nodi.get(P.id), m = v && pNav.querySelector('[data-sez="' + P.sez + '"] small'); if (m) m.textContent = conteggi(v)[P.sez]; }, 400);
+  });
+  const y = fermate.get(P.id + P.sez); if (y) requestAnimationFrame(() => { t.scrollTop = y; });
+  return el('div', { class: 'p-foglio' }, t, el('div', { class: 'p-piede' }, ...piede, conto));
+}
+function disegnaCorpo() {
+  const n = P && S.nodi.get(P.id); if (!n) return; P.dopo = false;
+  let e;
+  if (P.scelta) e = sceltaPagina(n);
+  else if (P.sez === 'istruzioni') e = foglio(n, istruzioniDi(n), 'Scrivi o incolla qui le istruzioni: chi è, come ragiona, che cosa deve fare e che cosa non deve fare mai. Può essere lungo quanto vuoi.', v => {
+    const p = pTesto(n.id); segna([{ path: p, prima: { testo: testi.leggi(p) }, dopo: { testo: v } }], true); testi.scrivi(p, v);
+  }, []);
+  else if (P.sez === 'compito') e = foglio(n, n.compito, n.tipo === 'persone' ? 'Che cosa decidono. Per esempio: decidono l\'obiettivo e hanno il veto.' : 'In poche parole, che cosa deve fare. L\'inizio si legge anche sulla mappa, sotto al nome.', v => {
+    const x = S.nodi.get(n.id); if (!x) return; x.compito = testo(v); ritocca(pNodo(n.id), { compito: x.compito }, 700); disegnaNodo(n.id); if (inOrdine()) ordinaTraPoco();
+  }, [bConferma(n.tipo === 'agente' ? 'Elimina questo agente' : 'Elimina queste persone', 'Tocca ancora per eliminare', () => { tornaAllaMappa(); eliminaNodo(n.id); avviso('Eliminato. «Annulla» lo rimette.'); })]);
+  else e = listaPagina(n);
+  pCorpo.replaceChildren(e); pCorpo.querySelectorAll('.p-lista textarea').forEach(crescita);
+}
+const crescita = t => { t.style.height = 'auto'; t.style.height = Math.max(50, t.scrollHeight + 2) + 'px'; };
+function casellaArco(a, chiave, segna, nome) {           // un testo che appartiene a un collegamento
+  const c = el('textarea', { rows: '1', autocomplete: 'off', placeholder: segna, 'aria-label': nome, 'data-di': a.id, maxlength: chiave === 'etichetta' ? '600' : '15000' }); c.value = a[chiave];
+  c.addEventListener('input', () => { const x = S.archi.get(a.id); if (!x) return; x[chiave] = c.value; crescita(c); ritocca(pArco(a.id), { [chiave]: c.value }, 700); if (chiave === 'etichetta') { chiediArchi(); if (inOrdine()) ordinaTraPoco(); } });
+  c.addEventListener('blur', () => { if (S.sid) manda(pArco(a.id)); });
+  return c;
+}
+function listaPagina(n) {
+  const archi = [...S.archi.values()], k = P.sez, loro = n.tipo === 'persone', carte = [], nodo = id => S.nodi.get(id), carta = (...x) => carte.push(el('div', { class: 'carta' }, ...x)), riga = (...x) => el('div', { class: 'carta-t' }, ...x);
+  const SEGNA = 'Che cosa gli passa: si legge anche sulla freccia';
+  if (k === 'accessi') for (const [a, o] of archi.filter(a => a.tipo === 'accesso' && a.da === n.id && nodo(a.a)).map(a => [a, nodo(a.a)]).sort((p, q) => perNome(p[1], q[1])))
+    carta(riga(tessera(o, true), bNome(o), segmento(a), bTogli(a, o)), casellaArco(a, 'nota', 'Che cosa ci fa', 'Che cosa fa ' + nomeDi(n) + ' con ' + nomeDi(o)));
+  if (k === 'da') for (const a of archi.filter(a => a.tipo === 'istruzioni' && a.da === n.id && arrivi(a).length).sort((p, q) => perNome(nodo(arrivi(p)[0]), nodo(arrivi(q)[0]))))
+    carta(...arrivi(a).map(id => riga(bNome(nodo(id)), bTogli(a, nodo(id), id))), casellaArco(a, 'etichetta', SEGNA, 'Che cosa passa a ' + elencoNomi(arrivi(a).map(nodo))),
+      el('button', { class: 'p-link', type: 'button', text: '+ Falla arrivare anche a un altro', onclick: () => { P.scelta = { cosa: 'anche', arco: a.id }; disegnaCorpo(); } }));
+  if (k === 'riceve') for (const [a, o] of archi.filter(a => a.tipo === 'istruzioni' && arrivi(a).includes(n.id) && nodo(a.da)).map(a => [a, nodo(a.da)]).sort((p, q) => perNome(p[1], q[1])))
+    carta(riga(bNome(o), bTogli(a, o, n.id)), casellaArco(a, 'etichetta', SEGNA, 'Che cosa gli passa ' + nomeDi(o)));
+  const [spiega, niente, invito, cosa] = {
+    accessi: [loro ? 'Gli strumenti e i dati che possono vedere o modificare.' : 'Gli strumenti con cui agisce e i dati che può vedere o modificare.', 'Ancora nessun accesso.', '+ Aggiungi un accesso', 'accesso'],
+    da: [loro ? 'A chi possono dire che cosa fare.' : 'A chi può dire che cosa fare.', 'Per ora a nessuno.', '+ Aggiungi a chi le dà', 'da'],
+    riceve: [loro ? 'Chi può dire loro che cosa fare.' : 'Chi può dirgli che cosa fare.', 'Per ora da nessuno.', '+ Aggiungi da chi le riceve', 'riceve'],
+  }[k];
+  return el('div', { class: 'p-lista' }, el('h2', { class: 'titolo', text: sezioniDi(n)[k] }), el('p', { class: 'sez-d', text: spiega }), ...(carte.length ? carte : [el('p', { class: 'niente', text: niente })]),
+    el('button', { class: 'b tratto', type: 'button', text: invito, onclick: () => { P.scelta = { cosa }; disegnaCorpo(); } }));
+}
+function sceltaPagina(n) {
+  const { cosa, arco } = P.scelta, a = arco && S.archi.get(arco); if (arco && !a) { P.scelta = null; return listaPagina(n); }
+  const scegli = id => { if (a) aggiungiArrivo(a.id, id); else legaScelta(n, cosa, id); if (P) { P.scelta = null; aggiornaPagina(); } };
+  const nuovo = el('input', { type: 'text', id: 'p-nuovo', autocomplete: 'off', placeholder: cosa === 'accesso' ? 'Nome di uno strumento o dato nuovo' : 'Nome di un agente nuovo', 'aria-label': 'Nome del nuovo blocco' });
+  const crea = () => {
+    const nome = nuovo.value.trim(); if (!nome) return nuovo.focus();
+    nuovo.blur(); scegli(creaNodo(cosa === 'accesso' ? 'strumento' : 'agente', postoLibero(n.x + (cosa === 'accesso' ? 240 : 0), n.y + (cosa === 'accesso' ? 0 : cosa === 'riceve' ? -160 : 160)), nome).id);
+  };
+  nuovo.addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); crea(); } });
+  return el('div', { class: 'p-lista' }, el('button', { class: 'indietro', type: 'button', text: '← Indietro', onclick: () => { P.scelta = null; disegnaCorpo(); } }), el('h2', { class: 'titolo', text: a ? 'A chi altro arriva questa freccia?' : domanda(n, cosa) }),
+    ...candidati(n, cosa, a).map(o => el('button', { class: 'voce', type: 'button', onclick: () => scegli(o.id) }, o.tipo === 'strumento' ? tessera(o, true) : el('span', { class: 'campione ' + o.tipo }), nomeDi(o))),
+    el('div', { class: 'p-crea' }, nuovo, el('button', { class: 'b pieno', type: 'button', text: 'Crea', onclick: crea })));
+}
+pNome.addEventListener('input', () => { const n = P && S.nodi.get(P.id); if (!n) return; n.nome = pNome.value; ritocca(pNodo(n.id), { nome: n.nome }, 700); disegnaNodo(n.id); if (inOrdine()) ordinaTraPoco(); });
+pNome.addEventListener('blur', () => { if (P && S.sid) manda(pNodo(P.id)); });
+pNome.addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); pNome.blur(); } });
+$('#b-mappa').addEventListener('click', tornaAllaMappa);
+function testoCambiato(path, nuovo) {                    // l'ha scritto un altro, o si è annullato: il cursore resta al suo posto
+  if (!P || P.sez !== 'istruzioni' || P.scelta || path !== pTesto(P.id)) return;
+  const t = $('#p-testo'), n = S.nodi.get(P.id); if (!t || !n) return;
+  nuovo = nuovo || n.istruzioni; if (t.value === nuovo) return;
+  const prima = t.value, a = t.selectionStart, b = t.selectionEnd, y = t.scrollTop; t.value = nuovo;
+  if (document.activeElement === t) t.setSelectionRange(Testi.sposta(prima, nuovo, a), Testi.sposta(prima, nuovo, b));
+  t.scrollTop = y; disegnaNav(n);
 }
 
 /* ================= schemi ================= */
@@ -1048,6 +1219,7 @@ async function duplicaSchema() {
   const s = S.schemi.get(S.sid); if (!s) return;
   const id = nuovoId(), dati = { nome: (s.nome.trim() || 'Schema') + ' (copia)', creato: Date.now(), ...(s.auto ? {} : { auto: false }) };
   const nodi = [...S.nodi.values()].map(n => [n.id, corpoNodo(n)]), archi = [...S.archi.values()].map(a => [a.id, corpoArco(a)]);
+  const lunghi = [...S.nodi.keys()].map(k => [k, { testo: testi.leggi(pTesto(k)) }]).filter(([, d]) => d.testo);
   chiudiSchemi(); avviso('Copio lo schema…');
   if (db) {
     nuovi.add('schemi/' + id);
@@ -1055,7 +1227,8 @@ async function duplicaSchema() {
     await scrivi('schemi/' + id, dati, true, true);
     await aGruppi(nodi, ([k, d]) => scrivi('schemi/' + id + '/nodi/' + k, d, false, true));
     await aGruppi(archi, ([k, d]) => scrivi('schemi/' + id + '/archi/' + k, d, false, true));
-    aperta = null; segna([['', dati], ...nodi.map(([k, d]) => ['/nodi/' + k, d]), ...archi.map(([k, d]) => ['/archi/' + k, d])].map(([p, d]) => ({ path: 'schemi/' + id + p, intero: true, prima: null, dopo: d })));
+    await aGruppi(lunghi, ([k, d]) => scrivi('schemi/' + id + '/testi/' + k, d, false, true));
+    aperta = null; segna([['', dati], ...lunghi.map(([k, d]) => ['/testi/' + k, d]), ...nodi.map(([k, d]) => ['/nodi/' + k, d]), ...archi.map(([k, d]) => ['/archi/' + k, d])].map(([p, d]) => ({ path: 'schemi/' + id + p, intero: true, prima: null, dopo: d })));
   } else {
     scriviLocale();
     locale.schemi[id] = { ...dati, nodi: Object.fromEntries(nodi), archi: Object.fromEntries(archi) };
@@ -1066,7 +1239,7 @@ async function duplicaSchema() {
 async function eliminaSchema() {
   const sid = S.sid; if (!sid) return;
   chiudiSchemi(); mandaTutto();
-  if (db) { aperta = null; segna(['schemi/' + sid, ...db.sotto('schemi/' + sid)].map(path => ({ path, intero: true, prima: ultimo(path), dopo: null })).filter(c => c.prima)); }
+  if (db) { aperta = null; segna(['schemi/' + sid, ...db.sotto('schemi/' + sid)].map(path => ({ path, intero: true, prima: path.includes('/testi/') ? { testo: testi.leggi(path) } : ultimo(path), dopo: null })).filter(c => c.prima)); for (const c of fatte[fatte.length - 1].cambi) testi.scarta(c.path); }
   tolti.add('schemi/' + sid); chiudiSchema(); S.schemi.delete(sid);
   if (db) await togli('schemi/' + sid, true); else scriviLocale();   // il database toglie anche i suoi blocchi e le sue linee, in un colpo solo
   dopoSchemi(); avviso('Schema eliminato. «Annulla» lo rimette.');
@@ -1086,7 +1259,7 @@ function comeTesto() {
   }
   for (const n of nodi.filter(n => n.tipo === 'agente')) {
     const l = legami(n);
-    r.push('', 'AGENTE: ' + nomeDi(n), '1. Istruzioni: ' + (n.istruzioni.trim() || '(da scrivere)'), '2. Compito: ' + (n.compito.trim() || '(da scrivere)'), '3. Accessi: ' + elenco(l.acc), '4. Dà istruzioni a: ' + elenco(l.da), '5. Riceve istruzioni da: ' + elenco(l.ric));
+    r.push('', 'AGENTE: ' + nomeDi(n), '1. Istruzioni: ' + (istruzioniDi(n).trim() || '(da scrivere)'), '2. Compito: ' + (n.compito.trim() || '(da scrivere)'), '3. Accessi: ' + elenco(l.acc), '4. Dà istruzioni a: ' + elenco(l.da), '5. Riceve istruzioni da: ' + elenco(l.ric));
   }
   const strumenti = nodi.filter(n => n.tipo === 'strumento');
   if (strumenti.length) r.push('', 'STRUMENTI E DATI');
@@ -1108,7 +1281,8 @@ function stato() {
   if (S.locale) { t = 'Solo su questo dispositivo'; c = 'attento'; }
   else if (S.guasto) { t = 'Dati non raggiungibili'; c = 'attento'; }
   else if (!db) t = S.lento ? 'Collegamento lento…' : 'Carico…';
-  else if (inCorso || attese.size) t = 'Salvo…';
+  else if (testi && testi.fermo()) { t = 'Senza rete: salvato qui'; c = 'attento'; }
+  else if (inCorso || attese.size || (testi && testi.sospesi())) t = 'Salvo…';
   else if (erroreSalva) { t = 'Non salvato'; c = 'attento'; }
   else if (!S.confermato) { t = S.lento ? 'Senza rete' : 'Carico…'; if (S.lento) c = 'attento'; }
   else if (S.lento) { t = 'Forse non aggiornato'; c = 'attento'; }
@@ -1146,6 +1320,11 @@ scheda.addEventListener('focusin', e => { if (/^(INPUT|TEXTAREA)$/.test(e.target
 document.addEventListener('keydown', e => {
   if ((e.ctrlKey || e.metaKey) && /^[zy]$/i.test(e.key) && !/^(INPUT|TEXTAREA)$/.test((document.activeElement || {}).tagName)) { e.preventDefault(); return annulla(!(e.shiftKey || /y/i.test(e.key))); }
   if (e.key !== 'Escape') return;
+  if (P) {
+    const a = document.activeElement; if (a && /^(INPUT|TEXTAREA)$/.test(a.tagName)) return a.blur();
+    if (P.scelta) { P.scelta = null; return disegnaCorpo(); }
+    return tornaAllaMappa();
+  }
   if (!$('#schemi').hidden) chiudiSchemi(); else if (!$('#menu-aggiungi').hidden) chiudiTendina(); else if (S.collega) finisciCollega(); else if (S.scelta) { S.scelta = null; disegnaScheda(); } else if (S.sel) seleziona(null);
 });
 document.addEventListener('visibilitychange', () => { if (document.hidden) mandaTutto(); });
@@ -1165,7 +1344,8 @@ new ResizeObserver(() => {                               // schermo girato o fin
 /* ================= avvio ================= */
 function avvia() {
   applicaVista(); stato(); vuoto(); attendiRete();
-  db = window.Deposito; stato();
+  db = window.Deposito;
+  testi = Testi.crea(db, { cambiato: testoCambiato, stato, avviso, vivo: p => !!db.vedi(p.replace('/testi/', '/nodi/')) }); testi.riprendi(); stato();
   db.collection('schemi').onSnapshot(suSchemi, guasto);
   db.avvia();
 }

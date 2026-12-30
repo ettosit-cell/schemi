@@ -314,3 +314,45 @@ input.c-nome {
 .riga.accesso { flex-wrap: wrap; row-gap: 0; padding-top: 4px; }
 .riga-uso { flex: 1 0 100%; min-height: 34px; padding: 2px 0 9px; border: 0; background: none; color: var(--accento); font-size: 13px; line-height: 1.35; text-align: left; overflow-wrap: anywhere; }
 .riga-uso.scritta { color: var(--sotto); }
+
+/* ---------- la pagina di un agente: a sinistra le sue parti, il resto è tutto testo ---------- */
+#b-mappa, #p-nome { display: none; }
+.in-pagina #b-schemi { display: none; }
+.in-pagina #b-mappa { flex: none; display: flex; align-items: center; gap: 2px; height: 38px; padding: 0 10px 0 4px; border: 0; border-radius: 10px; background: none; color: var(--accento); font-weight: 600; font-size: 15px; }
+.in-pagina #p-nome { display: block; flex: 1; min-width: 0; width: auto; min-height: 0; height: 38px; margin: 0; padding: 0 10px; border: 1px solid transparent; border-radius: 10px; background: none; font: 700 18px/1.2 var(--ui); text-overflow: ellipsis; }
+.in-pagina #p-nome:focus { border-color: var(--accento); }
+.in-pagina #b-annulla { margin-left: 0; }
+#pagina { position: absolute; left: 0; right: 0; top: calc(48px + var(--su)); bottom: 0; z-index: 20; display: flex; background: var(--carta); padding-left: env(safe-area-inset-left, 0px); padding-right: env(safe-area-inset-right, 0px); }
+#p-nav { flex: none; width: 226px; padding: 12px 10px; display: flex; flex-direction: column; gap: 4px; overflow-y: auto; border-right: 1px solid var(--bordo); }
+.p-voce { flex: none; display: flex; align-items: flex-start; gap: 10px; min-height: 54px; padding: 9px 10px; border: 0; border-radius: 12px; background: none; text-align: left; font-weight: 600; font-size: 15px; line-height: 1.25; }
+.p-voce .num { flex: none; }
+.p-voce small { display: block; margin-top: 2px; font-size: 12.5px; font-weight: 400; color: var(--tenue); }
+.p-voce[aria-current="page"] { background: var(--agente); color: var(--accento); }
+#p-corpo { flex: 1; min-width: 0; min-height: 0; display: flex; flex-direction: column; }
+.p-foglio { flex: 1; min-height: 0; display: flex; flex-direction: column; }
+#pagina .p-foglio textarea {
+  flex: 1; min-height: 0; width: 100%; margin: 0; overflow-y: auto; resize: none; border: 0; border-radius: 0; background: var(--carta); box-shadow: none; outline: none;
+  padding: 22px max(22px, calc((100% - 900px) / 2)) 28vh; font: 400 17px/1.65 var(--ui); overscroll-behavior: contain;
+}
+.p-piede { flex: none; display: flex; align-items: center; justify-content: space-between; gap: 10px; min-height: 30px; padding: 4px 18px calc(4px + var(--giu)); color: var(--tenue); font-size: 13px; }
+.p-piede > span { margin-left: auto; }
+.p-lista { flex: 1; min-height: 0; overflow-y: auto; overscroll-behavior: contain; padding: 14px max(18px, calc((100% - 760px) / 2)) 70px; }
+.p-lista .sez-d { margin: 2px 0 14px; font-size: 14px; }
+.carta { margin-bottom: 12px; padding: 8px 12px 12px; border: 1px solid var(--bordo); border-radius: 14px; }
+.carta-t { display: flex; align-items: center; gap: 10px; min-height: 48px; }
+.carta textarea { margin: 2px 0 0; min-height: 50px; }
+.p-link { margin-top: 6px; padding: 8px 2px; border: 0; background: none; color: var(--accento); font-weight: 600; font-size: 14px; }
+.p-crea { display: flex; gap: 8px; margin-top: 16px; }
+.p-crea input { flex: 1; min-width: 0; margin: 0; }
+.p-crea .b { flex: none; }
+#avviso { z-index: 30; }
+@media (max-width: 699px) and (orientation: portrait), (max-width: 559px) {   /* telefono dritto: le parti in fila in alto, sotto tutto il testo */
+  #pagina { flex-direction: column; }
+  #p-nav { width: auto; flex-direction: row; gap: 6px; padding: 8px 10px; overflow: auto hidden; border-right: 0; border-bottom: 1px solid var(--bordo); scrollbar-width: none; }
+  .p-voce { min-height: 38px; padding: 0 13px; align-items: center; border-radius: 19px; background: #f4f4f5; font-size: 14.5px; white-space: nowrap; }
+  .p-voce .num, .p-voce small { display: none; }
+  .p-voce[aria-current="page"] { background: var(--accento); color: var(--su-accento); }
+  #pagina .p-foglio textarea { padding: 16px 18px 24vh; }
+}
+@media (max-width: 520px) { .in-pagina #b-mappa span, .in-pagina #b-annulla span { display: none; } .in-pagina #b-mappa { padding: 0 6px 0 2px; } }
+@media (orientation: landscape) and (max-height: 480px) { #p-nav { width: 196px; padding: 6px 8px; gap: 0; } .p-voce { min-height: 44px; padding: 5px 8px; font-size: 14px; } }
