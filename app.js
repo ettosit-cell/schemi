@@ -968,6 +968,16 @@ document.addEventListener('keydown', e => {
 document.addEventListener('visibilitychange', () => { if (document.hidden) mandaTutto(); });
 addEventListener('pagehide', mandaTutto);
 if (document.fonts && document.fonts.ready) document.fonts.ready.then(rimisura);
+let grande = null;
+new ResizeObserver(() => {                               // tablet girato, finestra divisa: la mappa torna al centro, o resta sul punto che si stava guardando
+  const r = piano.getBoundingClientRect(), p = grande; if (!r.width || !r.height) return;
+  grande = { w: r.width, h: r.height };
+  if (!p || (p.w === r.width && p.h === r.height) || !S.caricati.nodi) return;
+  cancelAnimationFrame(animazione);
+  if (!toccato && (!S.sel || largo())) return centra(false);
+  S.vista = { k: S.vista.k, x: S.vista.x + (r.width - p.w) / 2, y: S.vista.y + (r.height - p.h) / 2 }; applicaVista();
+  if (S.sel && S.sel.tipo === 'nodo') mostraNodo(S.sel.id);
+}).observe(piano);
 
 /* ================= avvio ================= */
 function avvia() {

@@ -33,8 +33,9 @@
 
 * { box-sizing: border-box; }
 html, body { height: 100%; margin: 0; }
+html { overflow: hidden; }   /* così il taglio di body vale per body stesso: la scheda chiusa, che aspetta fuori dal bordo, non allarga la pagina (su Android la rimpiccioliva tutta) */
 body {
-  position: relative; display: flex; flex-direction: column; overflow: hidden;
+  position: relative; display: flex; flex-direction: column; overflow: hidden; overflow: clip;
   background: var(--tela); color: var(--inchiostro);
   font: 400 15px/1.4 var(--ui); -webkit-text-size-adjust: 100%;
 }
